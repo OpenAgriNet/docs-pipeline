@@ -1,8 +1,12 @@
 """Chunk downloads exercise the real database, routing and permission graph."""
 
+import asyncio
+from contextlib import contextmanager
 import csv
 import io
 import json
+from threading import Event
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -133,6 +137,9 @@ def test_export_tenant_boundaries_and_empty_results(exports, db_connection):
     assert exports.get("/documents/missing/chunks/export").status_code == 404
     assert [r["text"] for r in exports.get("/chunks/export").json()] == ["A only"]
     assert exports.get("/chunks/export?q=absent").json() == []
+    empty_csv = exports.get("/chunks/export?q=absent&format=csv")
+    reader = csv.DictReader(io.StringIO(empty_csv.content.decode("utf-8-sig")))
+    assert reader.fieldnames == list(CSV_FIELDS) and list(reader) == []
     exports.headers["Authorization"] = "Bearer root"
     assert exports.get("/chunks/export").status_code == 403
     assert exports.get("/documents/wf-a/chunks/export").status_code == 403
@@ -250,3 +257,117 @@ def test_legacy_export_shape_is_unchanged(exports, db_connection):
     response = exports.get("/documents/wf-a/export/chunks")
     assert response.status_code == 200
     assert set(response.json()[0]) == {"_id", "doc_id", "name", "text", "chunk_num", "token_count", "source"}
+
+
+@pytest.mark.parametrize("edited,query,expected", [("", "milk", 1), (None, "milk", 1), ("water", "milk", 0), ("water", "water", 1)])
+def test_search_and_export_filter_the_effective_saved_text(exports, db_connection, edited, query, expected):
+    seed_document(db_connection, "wf-a", instance="a", chunks=[{
+        "chunk_number": 1, "original_text": "milk", "edited_text": edited,
+    }])
+    search = exports.get("/chunks/search", params={"q": query}).json()
+    downloaded = exports.get("/chunks/export", params={"q": query}).json()
+    assert search["total"] == len(downloaded) == expected
+    if downloaded:
+        assert downloaded[0]["text"] == (edited or "milk")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_format", ["json", "csv"])
+@pytest.mark.parametrize("outcome", ["complete", "disconnect-2.3", "disconnect-2.4", "cancel", "serialization-error"])
+async def test_stream_always_releases_database_snapshot(db_connection, monkeypatch, outcome, file_format):
+    from starlette.requests import ClientDisconnect
+    from pipeline.routers.content import _ChunkExportResponse
+
+    seed_document(db_connection, "wf-a", instance="a", chunks=["one", "two", "three"])
+    active = []
+    original = db_connection.get_connection
+
+    @contextmanager
+    def tracked_connection():
+        with original() as conn:
+            active.append(conn)
+            try:
+                yield conn
+            finally:
+                active.remove(conn)
+
+    monkeypatch.setattr(db_connection, "get_connection", tracked_connection)
+    rows = db_connection.iter_export_chunks(instances=["a"])
+    if outcome == "serialization-error":
+        def broken_rows():
+            try:
+                for row in rows:
+                    row["token_count"] = float("nan")
+                    yield row
+            finally:
+                rows.close()
+        content = broken_rows()
+    else:
+        content = rows
+    response = _ChunkExportResponse(content, file_format)
+    disconnected = asyncio.Event()
+    body_count = 0
+
+    async def send(message):
+        nonlocal body_count
+        if message["type"] == "http.response.body" and message.get("body"):
+            body_count += 1
+            if body_count == 2:
+                if outcome == "disconnect-2.4":
+                    raise OSError("Client closed its download")
+                if outcome == "cancel":
+                    raise asyncio.CancelledError()
+                if outcome == "disconnect-2.3":
+                    disconnected.set()
+                    await asyncio.sleep(0)
+
+    async def receive():
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.3" if outcome == "disconnect-2.3" else "2.4"}}
+    expected_error = {"disconnect-2.4": ClientDisconnect, "cancel": asyncio.CancelledError,
+                      "serialization-error": ValueError}.get(outcome)
+    if expected_error:
+        with pytest.raises(expected_error):
+            await response(scope, receive, send)
+    else:
+        await response(scope, receive, send)
+    # Keep response/iterator references alive: release must not depend on GC.
+    assert not active
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_row_fetch_waits_for_thread_then_closes():
+    from pipeline.routers.content import _ChunkExportResponse
+
+    entered, closed = Event(), Event()
+
+    def rows():
+        try:
+            yield {"workflow_id": "w", "original_text": "one"}
+            entered.set()
+            time.sleep(.1)
+            yield {"workflow_id": "w", "original_text": "two"}
+        finally:
+            closed.set()
+
+    response = _ChunkExportResponse(rows(), "json")
+
+    async def send(message):
+        pass
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert closed.is_set()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

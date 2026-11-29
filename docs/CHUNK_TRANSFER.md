@@ -25,6 +25,11 @@ an `approval_for_prod` stage. This feature does not choose or deploy a backend.
   there is no limit or offset. Rows and their tags come from one SQLite snapshot.
 - Results stream as attachments named `chunks.json` or `chunks.csv`. These are
   saved SQL chunks, not pending browser edits or backend embedding payloads.
+- Search/export filters use the same effective text as chunk reads: a non-empty
+  saved edit, otherwise the original text. Interrupted downloads release their
+  SQLite snapshot, including cancellation during a row fetch. Storage or
+  serialization errors abort the transfer; clients must finish reading/parsing
+  the response before treating it as a successful download.
 - The older `/documents/{workflow_id}/export/chunks` remains compatible.
 
 ## Portable format, version 2
