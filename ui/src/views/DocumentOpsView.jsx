@@ -1182,7 +1182,7 @@ export default function DocumentOpsView() {
                     </div>
                   )}
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     <span className="text-sm font-medium text-foreground">{chunks.length} chunks</span>
                     <span className="text-xs text-muted-foreground">
                       {reviewedChunks} reviewed · {chunks.filter(c => c.reindex_dirty).length} dirty
@@ -1193,6 +1193,7 @@ export default function DocumentOpsView() {
                         label="Download saved chunks"
                         disabled={chunks.length === 0}
                       />
+                      <p className="mt-1 text-xs text-muted-foreground">Includes excluded chunks; saved text only.</p>
                     </div>
                   </div>
 

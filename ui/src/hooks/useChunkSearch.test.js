@@ -35,6 +35,7 @@ async function harness(t) {
       await act(async () => requests[index].resolve({ items: [{ text }], total }))
     },
     async fail(index) { await act(async () => requests[index].reject(new Error('Search unavailable'))) },
+    async raw(index, response) { await act(async () => requests[index].resolve(response)) },
     async page(offset) { await act(async () => state.requestPage(offset)) },
     async refresh() { await act(async () => state.refresh()) },
     async apply(patch) {
@@ -174,4 +175,37 @@ test('unmount cancels the typing timer and filter changes abort an active reques
   await h.unmount()
   await h.tick(500)
   assert.equal(h.requests.length, 1)
+})
+
+for (const [name, response] of [
+  ['null body', null],
+  ['missing fields', {}],
+  ['non-list items', { items: {}, total: 1 }],
+  ['invalid item', { items: [null], total: 1 }],
+  ['array item', { items: [[]], total: 1 }],
+  ['negative count', { items: [], total: -1 }],
+  ['non-numeric count', { items: [], total: 'invalid' }],
+]) {
+  test(`malformed search response (${name}) blocks export and can recover`, async t => {
+    const h = await harness(t)
+    await h.raw(0, response)
+    assert.equal(h.state.error, 'The server returned invalid search results. Refresh and try again.')
+    assert.equal(h.state.appliedExportParams, null)
+    assert.deepEqual(h.state.chunks, [])
+    await h.refresh()
+    await h.respond(1, 'recovered')
+    assert.equal(h.state.error, '')
+    assert.equal(h.state.appliedExportParams, '')
+  })
+}
+
+test('reordering or repeating selected tags keeps the same results and export scope', async t => {
+  const h = await harness(t)
+  await h.respond(0)
+  await h.change({ selectedTags: ['species:cattle', 'topic:milk'] })
+  await h.respond(1)
+  const scope = h.state.appliedExportParams
+  await h.change({ selectedTags: ['topic:milk', 'species:cattle', 'topic:milk'] })
+  assert.equal(h.requests.length, 2)
+  assert.equal(h.state.appliedExportParams, scope)
 })

@@ -260,14 +260,14 @@ export default function ChunkExplorerView() {
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
           <h1 className="text-2xl font-serif font-semibold text-foreground">Chunk Explorer</h1>
           <p className="text-sm text-muted-foreground mt-1">
             Search by keyword, domain tag (<span className="font-mono text-xs">dimension:value</span>), or both. Results update automatically as you type.
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <Badge variant="secondary" className="text-xs">
             {searching ? 'Updating…' : `${total} matching chunks`}
           </Badge>
@@ -311,8 +311,8 @@ export default function ChunkExplorerView() {
         </div>
 
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Checkbox checked={includeExcluded} onCheckedChange={value => setIncludeExcluded(Boolean(value))} />
-          <span>Include excluded chunks</span>
+          <Checkbox id="chunk-explorer-include-excluded" checked={includeExcluded} onCheckedChange={value => setIncludeExcluded(Boolean(value))} />
+          <label htmlFor="chunk-explorer-include-excluded">Include excluded chunks</label>
           <Button
             size="sm"
             variant="ghost"

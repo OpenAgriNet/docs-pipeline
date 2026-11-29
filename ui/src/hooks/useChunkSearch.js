@@ -47,16 +47,20 @@ export default function useChunkSearch({ query, stage, includeExcluded, selected
         // Abort saves work, but the generation check is essential if a transport
         // ignores cancellation or an earlier promise has already resolved.
         if (generation.current !== id) return
+        if (!Array.isArray(response?.items) || !Number.isSafeInteger(response.total) || response.total < 0
+          || response.items.some(item => !item || typeof item !== 'object' || Array.isArray(item))) {
+          throw new Error('The server returned invalid search results. Refresh and try again.')
+        }
         setResult({
           requestKey,
-          chunks: Array.isArray(response.items) ? response.items : [],
-          total: Number(response.total || 0), error: '', pending: false, loaded: true,
+          chunks: response.items,
+          total: response.total, error: '', pending: false, loaded: true,
         })
       } catch (error) {
         if (generation.current !== id) return
         setResult({
           requestKey, chunks: [], total: 0,
-          error: error.message || 'Unable to search chunks.', pending: false, loaded: true,
+          error: error?.message || 'Unable to search chunks.', pending: false, loaded: true,
         })
       }
     }

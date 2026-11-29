@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { Download, Loader2 } from 'lucide-react'
 import { Button } from './ui/button'
 import {
@@ -11,24 +11,28 @@ import { downloadFile } from '../lib/pipelineUi'
 
 export default function ChunkDownloadButton({ path, label = 'Download chunks', disabled = false }) {
   const [downloading, setDownloading] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(null)
+  const inFlight = useRef(false)
 
   async function download(format) {
-    if (downloading) return
+    if (disabled || inFlight.current) return
+    inFlight.current = true
     setDownloading(true)
-    setError('')
+    setError(null)
     try {
       const separator = path.includes('?') ? '&' : '?'
-      await downloadFile(`${path}${separator}format=${format}`, `chunks.${format}`)
+      const contentType = format === 'json' ? 'application/json' : 'text/csv'
+      await downloadFile(`${path}${separator}format=${format}`, `chunks.${format}`, contentType)
     } catch (failure) {
-      setError(failure.message || 'Unable to download chunks.')
+      setError({ path, message: failure?.message || 'Unable to download chunks.' })
     } finally {
+      inFlight.current = false
       setDownloading(false)
     }
   }
 
   return (
-    <div className="flex flex-col items-end gap-1">
+    <div className="flex max-w-full flex-col items-end gap-1">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="outline" size="sm" disabled={disabled || downloading}>
@@ -37,11 +41,11 @@ export default function ChunkDownloadButton({ path, label = 'Download chunks', d
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={() => download('json')}>JSON</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => download('csv')}>CSV</DropdownMenuItem>
+          <DropdownMenuItem disabled={disabled || downloading} onSelect={() => download('json')}>JSON</DropdownMenuItem>
+          <DropdownMenuItem disabled={disabled || downloading} onSelect={() => download('csv')}>CSV</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {error && <p role="alert" className="text-xs text-destructive max-w-sm">{error}</p>}
+      {error?.path === path && <p role="alert" className="text-xs text-destructive max-w-full break-words sm:max-w-sm">{error.message}</p>}
     </div>
   )
 }
