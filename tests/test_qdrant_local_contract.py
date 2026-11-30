@@ -281,3 +281,43 @@ def test_invalid_embeddings_never_silently_drop_records(store, monkeypatch, faul
     with pytest.raises(VectorStoreError, match="Embedding"):
         store.add_documents("vet", records)
     assert store.get_stats("vet")["numberOfDocuments"] == 0
+
+
+def test_sql_ingest_to_http_search_and_visibility_roundtrip(
+    store, test_client, db_connection, minio_uploads, monkeypatch
+):
+    import asyncio
+    from pipeline import vector_store
+    from pipeline.temporal import document_tasks
+    from tests.helpers import seed_document
+
+    monkeypatch.setenv("VECTOR_STORE_BACKEND", "qdrant")
+    monkeypatch.setenv("QDRANT_INDEX_NAME", "vet")
+    monkeypatch.setenv("QDRANT_INDEX_MAP", "documents-index=vet")
+    monkeypatch.setattr(vector_store, "get_vector_store", lambda: store)
+    monkeypatch.setattr(document_tasks, "get_vector_store", lambda: store)
+    seed_document(db_connection, "qdrant-roundtrip", chunks=[
+        {"chunk_number": 1, "original_text": "old", "edited_text": "alpha veterinary"},
+        {"chunk_number": 2, "original_text": "beta excluded", "is_excluded": True},
+    ])
+    result = asyncio.run(document_tasks.ingest_document_from_db(
+        "qdrant-roundtrip", "doc-qdrant-roundtrip", "doc.pdf", index_name="documents-index"
+    ))
+    assert result["records_ingested"] == 1
+    assert store.get_stats("vet")["numberOfDocuments"] == 1
+    statuses = db_connection.list_document_index_status("qdrant-roundtrip")
+    assert statuses[0]["status"] == "indexed"
+    response = test_client.post("/marqo/search", json={"query": "alpha", "index_name": "documents-index"})
+    assert response.status_code == 200, response.text
+    hit = response.json()["hits"][0]
+    assert hit["text"] == "alpha veterinary"
+    assert hit["workflow_id"] == "qdrant-roundtrip"
+    assert response.json()["effective_config"]["index_name"] == "vet"
+    store.set_query_enabled("vet", [hit["_id"]], False)
+    assert test_client.post("/marqo/search", json={"query": "alpha"}).json()["hits"] == []
+    assert len(list(store.scan_hits("vet", Match("workflow_id", "qdrant-roundtrip"), []))) == 1
+    # A retry replaces the same workflow rather than duplicating its chunks.
+    asyncio.run(document_tasks.ingest_document_from_db(
+        "qdrant-roundtrip", "doc-qdrant-roundtrip", "doc.pdf", index_name="documents-index"
+    ))
+    assert store.get_stats("vet")["numberOfDocuments"] == 1
