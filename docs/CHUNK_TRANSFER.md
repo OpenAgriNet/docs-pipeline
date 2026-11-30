@@ -88,11 +88,28 @@ third-party unmarked CSV needs its own explicit parsing path. Do not remove
 backslashes indiscriminately from ordinary files.
 
 [OWASP documents spreadsheet-dependent CSV interpretation and save/reopen
-limitations](https://owasp.org/www-community/attacks/CSV_Injection). A spreadsheet
-may rewrite cell types or content when resaving; exact equivalence through every
-spreadsheet editor is not promised. Prefer JSON for exact transfers. Tests cover
-our generated CSV and decoder, including formula-leading text and empty/null
-values; desktop Excel/LibreOffice save/reopen behaviour is not yet verified.
+limitations](https://owasp.org/www-community/attacks/CSV_Injection). Prefer JSON
+when text and provenance must remain exact. CSV quoting does not force a
+spreadsheet to preserve a cell's type or length.
+
+A native LibreOffice Calc 25.2.3.2 audit on 2026-11-30 loaded the real export API's
+CSV, edited a text cell, saved CSV, reopened and saved again. All 27 rows remained
+readable by the transfer decoder. Gujarati/Unicode, quotes, LF multiline text,
+tabs, escaped prefixes, nested tags, booleans and empty/null markers survived.
+The edited Gujarati/multiline cell survived both saves.
+
+Automatic column typing changed `00123` to `123` and rounded a 20-digit textual
+number. Importing UTF-8 with **Format quoted field as text** prevented those
+changes. [LibreOffice documents these import settings](https://help.libreoffice.org/latest/en-US/text/shared/guide/csv_params.html).
+Even with text import, Calc changed CRLF inside cells to LF and truncated the
+195,000-character test field to 65,535 characters. A 65,535-character field
+survived, while 65,536 characters were shortened to 65,535. Spreadsheet resaving is
+therefore not a lossless transfer path. Excel is not installed in the audit
+environment and its native save/reopen behavior remains unverified.
+
+The audit used synthetic data and disposable containers. It did not publish
+chunks, modify live services or reimport into SQL/Qdrant. One-time app-automation
+scripts and fixture files are not part of the PR.
 
 First import scope is **one new document per file**. A mixed-document export is
 useful for QA, but must be split by source document before import because chunk
