@@ -107,6 +107,10 @@ survived, while 65,536 characters were shortened to 65,535. Spreadsheet resaving
 therefore not a lossless transfer path. Excel is not installed in the audit
 environment and its native save/reopen behavior remains unverified.
 
+Legacy NUL-containing strings can be exported without breaking the download,
+but Python 3.10's CSV reader rejects NUL bytes. Use JSON for those legacy values;
+prepared imports reject NUL in active chunk text on every supported runtime.
+
 The audit used synthetic data and disposable containers. It did not publish
 chunks, modify live services or reimport into SQL/Qdrant. One-time app-automation
 scripts and fixture files are not part of the PR.

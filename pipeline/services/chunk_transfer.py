@@ -116,7 +116,11 @@ def serialize_chunks(chunks: Iterable[dict], file_format: str) -> Iterator[str]:
             yield "]\n"
         else:
             buffer = io.StringIO(newline="")
-            writer = csv.DictWriter(buffer, fieldnames=CSV_FIELDS, quoting=csv.QUOTE_ALL)
+            # Python 3.10 treats an unset escape character as a NUL sentinel.
+            # Use the quote character: doublequote still supplies standard CSV
+            # quoting, backslashes stay literal, and legacy NUL data can export.
+            writer = csv.DictWriter(buffer, fieldnames=CSV_FIELDS, quoting=csv.QUOTE_ALL,
+                                    escapechar='"')
             writer.writeheader()
             # BOM allows common spreadsheet apps to recognize Gujarati UTF-8.
             yield "\ufeff" + buffer.getvalue()
