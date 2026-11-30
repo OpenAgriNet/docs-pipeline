@@ -24,6 +24,7 @@ from pipeline.services import workflow_runtime
 from pipeline.temporal import client as temporal_client
 from pipeline.temporal.document_tasks import ingest_document_from_db
 from pipeline.temporal.document_workflows import ReingestionWorkflow
+from pipeline.search_query import Match, SearchQuery
 from pipeline.vector_store import get_vector_store
 from tests.helpers import member
 from tests.test_chunk_import import Objects
@@ -93,13 +94,13 @@ def test_api_to_real_temporal_and_backend(test_client, db_connection, monkeypatc
                     assert result["verified"] and result["records_ingested"] == 1
                     assert db_connection.get_document(workflow_id)["stage"] == "completed"
                     assert db_connection.get_latest_document_job(workflow_id)["status"] == "completed"
-                    records = store.search(physical, q="", filter_string=f"workflow_id:{workflow_id}", limit=10)["hits"]
+                    records = store.search(physical, SearchQuery(filters=Match("workflow_id", workflow_id), limit=10))["hits"]
                     assert len(records) == 1 and records[0]["chunk_num"] == 3
                     assert records[0]["is_reference"] is True and records[0]["domain_tags"] == "|species:cattle|"
                     assert db_connection.get_pages(workflow_id) == []
                     for method in ("TENSOR", "LEXICAL", "HYBRID"):
-                        hits = store.search(physical, q="clean drinking water", search_method=method,
-                            filter_string=f"workflow_id:{workflow_id}", limit=10)["hits"]
+                        hits = store.search(physical, SearchQuery(text="clean drinking water", mode=method,
+                            filters=Match("workflow_id", workflow_id), limit=10))["hits"]
                         assert len(hits) == 1 and hits[0]["chunk_num"] == 3
                     # An explicit retry must repair a real external deletion.
                     document = db_connection.get_document(workflow_id)

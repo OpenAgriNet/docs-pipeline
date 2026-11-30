@@ -13,6 +13,7 @@ import pytest
 qdrant_client = pytest.importorskip("qdrant_client")
 
 from pipeline import embedding, import_state
+from pipeline.search_query import Match, SearchQuery
 from pipeline.vector_store import get_vector_store
 from pipeline.vector_store_qdrant import QdrantStore
 from tests.test_chunk_import_api import TARGET, imports, publish, upload
@@ -43,7 +44,7 @@ def qd(imports, monkeypatch):
 
 
 def records(qd, workflow):
-    return qd.qdrant.search(qd.collection, q="", filter_string=f"workflow_id:{workflow}", limit=100)["hits"]
+    return qd.qdrant.search(qd.collection, SearchQuery(filters=Match("workflow_id", workflow), limit=100))["hits"]
 
 
 def test_qdrant_import_pins_mapped_collection_and_preserves_chunk_payload(qd):
@@ -62,8 +63,8 @@ def test_qdrant_import_pins_mapped_collection_and_preserves_chunk_payload(qd):
     assert publish(qd, wf) == {"records_ingested": 2, "verified": True}
     hits = sorted(records(qd, wf), key=lambda row: row["chunk_num"])
     assert [row["chunk_num"] for row in hits] == [3, 7]
-    # Publication applies the pipeline's normal ingestion text cleanup.
-    assert hits[0]["text"] == "Gujarati દૂધ guidance"
+    # Prepared publication preserves already-curated text exactly.
+    assert hits[0]["text"] == "  Gujarati દૂધ guidance\n"
     assert hits[0]["domain_tags"] == "|species:cattle|" and hits[0]["section"] == "Feeding"
     assert [row["is_reference"] for row in hits] == [False, True]
     assert qd.db.get_document(wf)["query_enabled"]
