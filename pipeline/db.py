@@ -3526,7 +3526,8 @@ def _chunk_search_filter(
         where_clauses.append(instance_filter.removeprefix("AND "))
         params.extend(instance_params)
     if text_query and text_query.strip():
-        where_clauses.append("LOWER(COALESCE(c.edited_text, c.original_text, '')) LIKE ?")
+        # Empty edits fall back to original text in chunk reads and exports.
+        where_clauses.append("LOWER(COALESCE(NULLIF(c.edited_text, ''), c.original_text, '')) LIKE ?")
         params.append(f"%{text_query.strip().lower()}%")
     for dimension, value in tag_filters:
         where_clauses.append(

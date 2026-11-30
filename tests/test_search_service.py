@@ -43,7 +43,7 @@ def test_run_search_happy_path_calls_store_and_caps_per_doc():
     result = run_search(index_name="documents-index", query="milk", settings=settings, payload={}, store=store)
     store.search.assert_called_once()
     assert store.search.call_args.args[0] == "documents-index"
-    assert store.search.call_args.kwargs["q"].startswith("query:")
+    assert store.search.call_args.args[1].text.startswith("query:")
     assert [h["doc_id"] for h in result["hits"]] == ["d1", "d1", "d2"], "two per document"
     assert result["final_count"] == 3
     assert result["candidate_count"] == 4
@@ -52,7 +52,7 @@ def test_run_search_happy_path_calls_store_and_caps_per_doc():
 def test_run_search_marqo_failure_raises_search_service_error():
     store = MagicMock()
     store.search.side_effect = VectorStoreError("down")
-    with pytest.raises(SearchServiceError, match="Marqo search failed"):
+    with pytest.raises(SearchServiceError, match="Vector search failed"):
         run_search(index_name="documents-index", query="milk", settings={}, payload={}, store=store)
 
 
@@ -63,3 +63,13 @@ def test_run_search_unsupported_domain_tags_raises_search_service_error():
     with pytest.raises(SearchServiceError, match="does not support domain tag filters"):
         run_search(index_name="legacy-index", query="milk", settings={}, payload=payload, store=store)
     store.search.assert_not_called()
+
+
+def test_explicit_zero_alpha_is_preserved():
+    store = MagicMock()
+    store.search.return_value = {"hits": []}
+    run_search(index_name="idx", query="milk", settings={"alpha": 0.9},
+               payload={"hybrid_alpha": 0.0}, store=store)
+    assert store.search.call_args.args[1].alpha == 0.0
+    run_search(index_name="idx", query="milk", settings={"alpha": 0.0}, payload={}, store=store)
+    assert store.search.call_args.args[1].alpha == 0.0

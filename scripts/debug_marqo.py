@@ -13,6 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.vector_store import default_physical_index, get_vector_store  # noqa: E402
+from pipeline.search_query import SearchQuery
 
 
 def main() -> int:
@@ -45,7 +46,7 @@ def main() -> int:
 
     print(f"\n=== Searching index '{index_name}' ===")
     try:
-        results = store.search(index_name, q="", limit=5)
+        results = store.search(index_name, SearchQuery(limit=5))
         hits = results.get("hits", [])
         print(f"Found {len(hits)} documents in search results")
         if hits:
