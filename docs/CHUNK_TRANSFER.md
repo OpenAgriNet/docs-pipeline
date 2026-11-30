@@ -152,7 +152,8 @@ Offsets are structurally validated; they are not checked against OCR text.
 Missing token counts use the existing `cl100k_base` counter. Explicit reference
 and exclusion flags, section/content fields, spans and tags are retained. Strict
 taxonomy mode rejects unknown tags rather than silently losing them; permissive
-mode keeps normalized custom tags. No automatic tagging runs.
+mode keeps normalized custom tags. No automatic tagging runs. Strict imports propagate taxonomy database failures
+instead of applying the shared fallback taxonomy.
 
 Server-owned `ImportLimits` defaults: 25 MiB transfer, 10,000 chunks, 256 KiB UTF-8
 text per chunk, 64 tags per chunk, and a 100 MiB/10,000-page PDF. Empty, malformed
@@ -174,8 +175,13 @@ not a raw source to process again. Existing retry routes reject these operations
 before changes or workflow starts, and the UI action list hides them. Pipeline
 approval signals are also rejected: there is no `DocumentPipelineWorkflow`
 waiting on these IDs. The import-specific DEV publication/retry flow remains in
-slice 4. Payload preparation already preserves imported reference flags (both
-true and false); regular OCR/chunking records retain their existing inference.
+slice 4. Generic single/bulk reingestion and search enablement are blocked for stored
+prepared records until the dedicated publication slice is present, including
+bulk dry runs. This prevents bypassing its destination/verification policy or
+clearing the imported exclusion choices.
+Payload preparation preserves the exact curated text and explicit reference
+flags (both true and false); regular OCR/chunking records retain their existing
+cleanup and inference.
 
 Known identity conflicts are rejected before upload; a second check inside
 `BEGIN IMMEDIATE` also protects concurrent imports across processes. Existing

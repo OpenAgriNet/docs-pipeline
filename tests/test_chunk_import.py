@@ -493,7 +493,8 @@ def test_prepared_lifecycle_does_not_advertise_invalid_processing_actions(db_con
                 "page_count": 3, "ocr_completed_at": "old", "translation_completed_at": "old"}
     actions = list_available_actions(document)
     assert not set(actions) & {"retry_ocr", "force_ocr", "retry_translation", "retry_chunking",
-                              "approve_ocr", "approve_translation", "approve_chunks", "approve_ingestion"}
+                              "approve_ocr", "approve_translation", "approve_chunks", "approve_ingestion",
+                              "reingest_document", "set_query_enabled"}
     normal = {**document, "source_type": "document", "stage": "ready_for_ingestion"}
     assert "approve_ingestion" in list_available_actions(normal)
 
@@ -625,3 +626,68 @@ def test_marked_csv_json_cells_use_strict_json_validation(db_connection, objects
     with pytest.raises(imports.ChunkImportError):
         transfer(content=output.getvalue().encode(), file_format="csv", filename="chunks.csv")
     assert not objects.uploads and counts(db_connection)["documents"] == 1
+
+
+@pytest.mark.parametrize("path", ["reingest", "retry-ingestion"])
+def test_prepared_storage_cannot_bypass_import_publication(
+    db_connection, objects, import_api, mock_temporal_client, path,
+):
+    imported = transfer()
+    workflow = imported["workflow_id"]
+    before, document = counts(db_connection), db_connection.get_document(workflow)
+    mock_temporal_client.reset_mock()
+    response = import_api.post(f"/documents/{workflow}/{path}")
+    assert response.status_code == 409
+    assert counts(db_connection) == before and db_connection.get_document(workflow) == document
+    mock_temporal_client.start_workflow.assert_not_called()
+
+
+def test_prepared_storage_query_enable_preserves_exclusions(db_connection, objects, import_api):
+    imported = transfer([{"chunk_number": 1, "text": "include"},
+                         {"chunk_number": 3, "text": "exclude", "is_excluded": True}])
+    workflow = imported["workflow_id"]
+    document = db_connection.get_document(workflow)
+    chunks = db_connection.get_chunks(workflow, include_excluded=True)
+    response = import_api.post(f"/documents/{workflow}/query-enabled", json={"query_enabled": True})
+    assert response.status_code == 409
+    assert db_connection.get_document(workflow) == document
+    assert db_connection.get_chunks(workflow, include_excluded=True) == chunks
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_bulk_reindex_does_not_advertise_prepared_storage_as_publishable(
+    db_connection, objects, import_api, mock_temporal_client, dry_run,
+):
+    imported = transfer()
+    mock_temporal_client.reset_mock()
+    response = import_api.post('/documents/bulk/reindex', json={
+        'workflow_ids': [imported['workflow_id']], 'dry_run': dry_run})
+    assert response.status_code == 200
+    assert response.json()['succeeded'] == 0
+    assert response.json()['failed'] == 1
+    assert counts(db_connection)['document_jobs'] == 0
+    mock_temporal_client.start_workflow.assert_not_called()
+
+
+def test_strict_import_does_not_use_fallback_taxonomy_on_database_failure(db_connection, objects, monkeypatch):
+    def unavailable(*args):
+        raise sqlite3.OperationalError("taxonomy database unavailable")
+    monkeypatch.setattr(db_connection, "get_taxonomy", unavailable)
+    with pytest.raises(sqlite3.OperationalError, match='taxonomy database unavailable'):
+        transfer([{'chunk_number': 1, 'text': 'x', 'domain_tags': ['species:cattle']}])
+    assert not objects.uploads and not counts(db_connection)['documents']
+
+
+@pytest.mark.parametrize('text', ['---', 'Here is the English translation:\n\nClinical text',
+                                  '  Curated whitespace\r\n---  '])
+def test_prepared_payload_does_not_reclean_curated_text(db_connection, objects, text):
+    from pipeline.ingestion_records import prepare_ingestion_records, clean_text_for_ingestion
+    imported = transfer([{'chunk_number': 1, 'text': text}])
+    chunks = db_connection.get_chunks(imported['workflow_id'])
+    records = prepare_ingestion_records(imported['document_id'], imported['filename'], chunks,
+                                        workflow_id=imported['workflow_id'], instance='a')
+    assert records[0]['text'] == text
+    assert records[0]['text_for_embedding'] == 'passage: ' + text
+    regular = [{**chunks[0], 'chunking_provider': 'deterministic'}]
+    assert prepare_ingestion_records('normal', 'normal.pdf', regular, workflow_id='normal',
+                                     instance='a')[0]['text'] == clean_text_for_ingestion(text)

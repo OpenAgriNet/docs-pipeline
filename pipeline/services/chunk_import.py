@@ -170,7 +170,7 @@ def _validate(rows: list[dict], instance: str, pages: int, limits: ImportLimits)
     chunks, numbers = [], set()
     identities = {key: set() for key in _SOURCE_IDS}
     strict_tags = load_domain_tagging_config().strict_taxonomy
-    taxonomy = load_taxonomy_for_instance(instance) if strict_tags else None
+    taxonomy = load_taxonomy_for_instance(instance, raise_on_error=True) if strict_tags else None
     for position, row in enumerate(rows, 1):
         try:
             if not isinstance(row, dict) or set(row) - set(EXPORT_FIELDS):
@@ -267,7 +267,7 @@ def _validate(rows: list[dict], instance: str, pages: int, limits: ImportLimits)
     return chunks
 
 
-def _filename(value: str, suffix: str) -> str:
+def _filename(value: str, suffix: str) -> None:
     if (not isinstance(value, str) or not value or len(value) > 255
             or "/" in value or "\\" in value or any(ord(c) < 32 for c in value)
             or Path(value).suffix.lower() != suffix):
@@ -276,7 +276,6 @@ def _filename(value: str, suffix: str) -> str:
         value.encode("utf-8")
     except UnicodeError as exc:
         raise ChunkImportError("Filename must be valid UTF-8 text") from exc
-    return value
 
 
 def create_prepared_import(

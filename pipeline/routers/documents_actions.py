@@ -49,6 +49,7 @@ async def reingest_document(
     """
     # Get document from SQLite
     doc = access.require_document_for_user(workflow_id, user, permission=Permission.PIPELINE)
+    document_service.require_standard_ingestion(doc)
     if not document_service.reingest_allowed(doc):
         raise HTTPException(
             409,
@@ -410,6 +411,11 @@ async def bulk_reindex_documents(
             continue
         if doc.get("stage") not in {"completed", "ready_for_ingestion", "chunk_review"} and not doc.get("reindex_required"):
             results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=False, action="reindex", message=f"invalid_stage:{doc.get('stage')}"))
+            continue
+        try:
+            document_service.require_standard_ingestion(doc)
+        except HTTPException as exc:
+            results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=False, action="reindex", message=exc.detail))
             continue
         if request.dry_run:
             results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=True, action="reindex", message="would_execute"))

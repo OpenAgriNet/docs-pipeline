@@ -209,6 +209,12 @@ def require_source_processing(doc: dict) -> None:
         raise HTTPException(409, "Prepared chunk imports cannot run OCR, translation or chunking; retry ingestion instead")
 
 
+def require_standard_ingestion(doc: dict) -> None:
+    """Prepared records must use their explicit publication/verification flow."""
+    if doc.get("source_type") == "prepared_chunks":
+        raise HTTPException(409, "Prepared chunk imports require the import-specific publication workflow")
+
+
 def list_available_actions(doc: dict, current_job: Optional[dict] = None) -> list[str]:
     if not doc:
         return []
@@ -260,6 +266,7 @@ def list_available_actions(doc: dict, current_job: Optional[dict] = None) -> lis
         actions = [action for action in actions if action not in {
             "retry_ocr", "force_ocr", "retry_translation", "retry_chunking",
             "approve_ocr", "approve_translation", "approve_chunks", "approve_ingestion",
+            "reingest_document", "set_query_enabled",
         }]
     return sorted(set(actions))
 
