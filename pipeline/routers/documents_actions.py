@@ -60,6 +60,7 @@ async def reingest_document(
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"workflow_id": workflow_id, "status": pub["status"], "job_id": pub["job_id"]}
+    document_service.require_standard_ingestion(doc)
     if not document_service.reingest_allowed(doc):
         raise HTTPException(
             409,
@@ -421,6 +422,12 @@ async def bulk_reindex_documents(
             continue
         if doc.get("stage") not in {"completed", "ready_for_ingestion", "chunk_review"} and not doc.get("reindex_required"):
             results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=False, action="reindex", message=f"invalid_stage:{doc.get('stage')}"))
+            continue
+        try:
+            if doc.get("source_type") == "prepared_chunks" and not doc.get("ingested_at"):
+                document_service.require_standard_ingestion(doc)
+        except HTTPException as exc:
+            results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=False, action="reindex", message=exc.detail))
             continue
         if request.dry_run:
             results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=True, action="reindex", message="would_execute"))

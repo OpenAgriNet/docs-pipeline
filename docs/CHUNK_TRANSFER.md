@@ -25,6 +25,11 @@ an `approval_for_prod` stage. This feature does not choose or deploy a backend.
   there is no limit or offset. Rows and their tags come from one SQLite snapshot.
 - Results stream as attachments named `chunks.json` or `chunks.csv`. These are
   saved SQL chunks, not pending browser edits or backend embedding payloads.
+- Search/export filters use the same effective text as chunk reads: a non-empty
+  saved edit, otherwise the original text. Interrupted downloads release their
+  SQLite snapshot, including cancellation during a row fetch. Storage or
+  serialization errors abort the transfer; clients must finish reading/parsing
+  the response before treating it as a successful download.
 - The older `/documents/{workflow_id}/export/chunks` remains compatible.
 
 ## Portable format, version 2
@@ -83,11 +88,28 @@ third-party unmarked CSV needs its own explicit parsing path. Do not remove
 backslashes indiscriminately from ordinary files.
 
 [OWASP documents spreadsheet-dependent CSV interpretation and save/reopen
-limitations](https://owasp.org/www-community/attacks/CSV_Injection). A spreadsheet
-may rewrite cell types or content when resaving; exact equivalence through every
-spreadsheet editor is not promised. Prefer JSON for exact transfers. Tests cover
-our generated CSV and decoder, including formula-leading text and empty/null
-values; desktop Excel/LibreOffice save/reopen behaviour is not yet verified.
+limitations](https://owasp.org/www-community/attacks/CSV_Injection). Prefer JSON
+when text and provenance must remain exact. CSV quoting does not force a
+spreadsheet to preserve a cell's type or length.
+
+A native LibreOffice Calc 25.2.3.2 audit on 2026-11-30 loaded the real export API's
+CSV, edited a text cell, saved CSV, reopened and saved again. All 27 rows remained
+readable by the transfer decoder. Gujarati/Unicode, quotes, LF multiline text,
+tabs, escaped prefixes, nested tags, booleans and empty/null markers survived.
+The edited Gujarati/multiline cell survived both saves.
+
+Automatic column typing changed `00123` to `123` and rounded a 20-digit textual
+number. Importing UTF-8 with **Format quoted field as text** prevented those
+changes. [LibreOffice documents these import settings](https://help.libreoffice.org/latest/en-US/text/shared/guide/csv_params.html).
+Even with text import, Calc changed CRLF inside cells to LF and truncated the
+195,000-character test field to 65,535 characters. A 65,535-character field
+survived, while 65,536 characters were shortened to 65,535. Spreadsheet resaving is
+therefore not a lossless transfer path. Excel is not installed in the audit
+environment and its native save/reopen behavior remains unverified.
+
+The audit used synthetic data and disposable containers. It did not publish
+chunks, modify live services or reimport into SQL/Qdrant. One-time app-automation
+scripts and fixture files are not part of the PR.
 
 First import scope is **one new document per file**. A mixed-document export is
 useful for QA, but must be split by source document before import because chunk
@@ -130,7 +152,8 @@ Offsets are structurally validated; they are not checked against OCR text.
 Missing token counts use the existing `cl100k_base` counter. Explicit reference
 and exclusion flags, section/content fields, spans and tags are retained. Strict
 taxonomy mode rejects unknown tags rather than silently losing them; permissive
-mode keeps normalized custom tags. No automatic tagging runs.
+mode keeps normalized custom tags. No automatic tagging runs. Strict imports propagate taxonomy database failures
+instead of applying the shared fallback taxonomy.
 
 Server-owned `ImportLimits` defaults: 25 MiB transfer, 10,000 chunks, 256 KiB UTF-8
 text per chunk, 64 tags per chunk, and a 100 MiB/10,000-page PDF. Empty, malformed
@@ -152,8 +175,11 @@ not a raw source to process again. Existing retry routes reject these operations
 before changes or workflow starts, and the UI action list hides them. Pipeline
 approval signals are also rejected: there is no `DocumentPipelineWorkflow`
 waiting on these IDs. The API below uses a separate tracked DEV publication/retry
-flow. Payload preparation preserves imported reference flags (both
-true and false); regular OCR/chunking records retain their existing inference.
+flow; ordinary reingestion cannot bypass it. Stored records without a pinned
+publication remain blocked, including bulk dry runs. Search enablement requires
+verified publication. Document list/detail responses report persisted search,
+disabled and demo flags. Payload preparation preserves exact curated text and
+explicit reference flags; regular OCR/chunking retains its cleanup and inference.
 
 Known identity conflicts are rejected before upload; a second check inside
 `BEGIN IMMEDIATE` also protects concurrent imports across processes. Existing

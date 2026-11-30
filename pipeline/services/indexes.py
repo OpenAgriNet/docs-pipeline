@@ -7,13 +7,14 @@ from typing import Optional
 from fastapi import HTTPException
 
 from .. import db, vector_store
+from ..search_query import Filter, Match, any_of
 from ..auth.models import AuthUser
 from ..auth.tenancy import allowed_instances
 from ..instances import default_instance, normalize_instance
 
 # Match-nothing clause used when a restricted caller hits an index that cannot
 # filter on `instance`. Must not name the missing field (Marqo 400, see #55).
-LEGACY_UNSCOPED_BLOCK_FILTER = vector_store.field_filter("doc_id", "__none__")
+LEGACY_UNSCOPED_BLOCK_FILTER = Match("doc_id", "__none__")
 
 
 def default_physical_index() -> str:
@@ -88,12 +89,12 @@ def allow_unscoped_legacy_search() -> bool:
     }
 
 
-def legacy_search_blocked(filter_string: Optional[str]) -> bool:
-    """True when ``filter_string`` includes the match-nothing legacy block."""
-    return bool(filter_string) and LEGACY_UNSCOPED_BLOCK_FILTER in filter_string
+def legacy_search_blocked(filters: Filter | None) -> bool:
+    """True when tenant scoping selected the match-nothing legacy block."""
+    return filters == LEGACY_UNSCOPED_BLOCK_FILTER
 
 
-def marqo_instance_filter(user: AuthUser, index) -> Optional[str]:
+def marqo_instance_filter(user: AuthUser, index) -> Filter | None:
     """Build a fail-closed tenant filter for a live Marqo index."""
     permitted = allowed_instances(user)
     if permitted is None:
@@ -115,8 +116,8 @@ def marqo_instance_filter(user: AuthUser, index) -> Optional[str]:
         )
         return LEGACY_UNSCOPED_BLOCK_FILTER
     if not permitted:
-        return vector_store.field_filter("instance", "__none__")
-    return vector_store.any_of_filter("instance", sorted(permitted))
+        return Match("instance", "__none__")
+    return any_of("instance", sorted(permitted))
 
 
 def create_marqo_index_with_schema(

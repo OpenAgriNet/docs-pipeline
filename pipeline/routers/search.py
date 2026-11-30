@@ -81,14 +81,14 @@ async def get_marqo_indexes_summary(
 @router.get("/marqo/indexes/{index_name}/settings")
 async def get_marqo_index_settings(index_name: str, user: RequireSearch):
     # Only expose metadata for an index the caller's tenant owns (404 otherwise).
-    access.assert_marqo_index_access(user, index_name)
-    return vector_store.get_vector_store().get_settings(index_name)
+    physical = access.assert_marqo_index_access(user, index_name)
+    return vector_store.get_vector_store().get_settings(physical)
 
 
 @router.get("/marqo/indexes/{index_name}/stats")
 async def get_marqo_index_stats(index_name: str, user: RequireSearch):
-    access.assert_marqo_index_access(user, index_name)
-    return vector_store.get_vector_store().get_stats(index_name)
+    physical = access.assert_marqo_index_access(user, index_name)
+    return vector_store.get_vector_store().get_stats(physical)
 
 
 @router.get("/marqo/indexes/{index_name}/documents")

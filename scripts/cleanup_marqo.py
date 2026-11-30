@@ -23,6 +23,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.vector_store import VectorStoreError, default_physical_index, get_vector_store  # noqa: E402
+from pipeline.search_query import SearchQuery
 
 
 def clean_translation_preamble(text: str) -> str:
@@ -221,10 +222,7 @@ def run_cleanup(
         try:
             results = store.search(
                 index_name,
-                q="",
-                limit=batch_size,
-                offset=offset,
-                show_highlights=False,
+                SearchQuery(limit=batch_size, offset=offset, show_highlights=False),
             )
 
             hits = results.get("hits", [])

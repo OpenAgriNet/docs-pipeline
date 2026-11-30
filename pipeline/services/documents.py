@@ -209,6 +209,12 @@ def require_source_processing(doc: dict) -> None:
         raise HTTPException(409, "Prepared chunk imports cannot run OCR, translation or chunking; retry ingestion instead")
 
 
+def require_standard_ingestion(doc: dict) -> None:
+    """Prepared records must use their explicit publication/verification flow."""
+    if doc.get("source_type") == "prepared_chunks":
+        raise HTTPException(409, "Prepared chunk imports require the import-specific publication workflow")
+
+
 def list_available_actions(doc: dict, current_job: Optional[dict] = None) -> list[str]:
     if not doc:
         return []
@@ -261,6 +267,8 @@ def list_available_actions(doc: dict, current_job: Optional[dict] = None) -> lis
             "retry_ocr", "force_ocr", "retry_translation", "retry_chunking",
             "approve_ocr", "approve_translation", "approve_chunks", "approve_ingestion",
         }]
+        if not doc.get("ingested_at"):
+            actions = [action for action in actions if action not in {"reingest_document", "set_query_enabled"}]
         if stage in {"ready_for_ingestion", "failed", "completed"} and not job_running:
             from .. import import_state
             if import_state.publication(doc["workflow_id"]):
@@ -319,29 +327,11 @@ def build_document_detail(doc: dict) -> DocumentDetail:
     workflow_id = doc["workflow_id"]
     current_job = db.get_latest_document_job(workflow_id)
     return DocumentDetail(
-        document_id=doc["document_id"],
-        canonical_document_id=doc.get("canonical_document_id"),
-        workflow_id=workflow_id,
-        filename=doc["filename"],
-        display_name=doc.get("display_name"),
-        source_filename=doc.get("source_filename"),
-        source_manifest_name=doc.get("source_manifest_name"),
-        source_file_fingerprint=doc.get("source_file_fingerprint"),
-        authoritative=bool(doc.get("source_manifest_name")),
-        instance=normalize_instance(doc.get("instance")),
+        **document_summary_from_row(doc, current_job).model_dump(),
         filepath=doc["filepath"],
-        stage=DocumentStage(doc["stage"]),
-        page_count=doc.get("page_count", 0),
-        chunk_count=doc.get("chunk_count", 0),
-        error_message=doc.get("error_message"),
-        reindex_required=bool(doc.get("reindex_required")),
-        reindex_reason=doc.get("reindex_reason"),
-        available_actions=list_available_actions(doc, current_job),
         translated_count=sum(
             1 for page in db.get_pages(workflow_id) if page.get("translated_markdown")
         ),
-        created_at=doc.get("created_at"),
-        updated_at=doc.get("updated_at"),
         ocr_completed_at=doc.get("ocr_completed_at"),
         translation_completed_at=doc.get("translation_completed_at"),
         chunks_completed_at=doc.get("chunks_completed_at"),

@@ -42,6 +42,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.instances import default_instance, normalize_instance  # noqa: E402
+from pipeline.search_query import SearchQuery
 from pipeline.vector_store import (  # noqa: E402
     VectorStoreError,
     default_physical_index,
@@ -116,10 +117,7 @@ def main() -> int:
     while True:
         result = store.search(
             args.index,
-            q="",
-            limit=args.batch_size,
-            offset=offset,
-            attributes_to_retrieve=["instance"],
+            SearchQuery(limit=args.batch_size, offset=offset, attributes=("instance",)),
         )
         hits = result.get("hits", []) if isinstance(result, dict) else []
         if not hits:

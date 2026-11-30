@@ -56,3 +56,23 @@ reviewed deployment must explicitly carry these settings and required mounts
 while preserving the destination's storage and authentication. This PR does not
 replace the live containers. Other H100 services and retired migration tools are
 outside this pipeline record.
+
+## Review on 2026-11-30
+
+Before rollout, the API and worker still had identical Python-source hashes.
+The live dense/sparse embedding module, Qdrant adapter and both chunking modules
+matched the PR's pre-review implementations. Other differences came from the
+older deployment base, current-main refactors, whitespace and documentation;
+no extra deployed chunking fix was found to copy.
+
+The reviewed branch incorporates current main and the typed search prerequisite
+#204. It also fixes unavailable-collection cleanup (#200), disabled-chunk question
+search, cursor-based complete-document reads, zero-alpha settings, description
+reindexing, metadata-name mapping and embedding batch validation. General legacy
+purge ambiguity protection remains; the prepared-import collision in #201 is a
+separate publication-path issue and must be resolved before #199 is merged.
+
+Validation covers a full Python 3.10 suite in an isolated H100 container, a
+separate Qdrant 1.13.2 server, and the existing authenticated 1024-dimensional E5
+service with BM25. Test writes use disposable collections only. This does not
+claim production or application-chat verification.
