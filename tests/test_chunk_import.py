@@ -691,3 +691,17 @@ def test_prepared_payload_does_not_reclean_curated_text(db_connection, objects, 
     regular = [{**chunks[0], 'chunking_provider': 'deterministic'}]
     assert prepare_ingestion_records('normal', 'normal.pdf', regular, workflow_id='normal',
                                      instance='a')[0]['text'] == clean_text_for_ingestion(text)
+
+
+@pytest.mark.parametrize("disabled,demo", [(False, False), (True, True)])
+def test_prepared_detail_preserves_actual_lifecycle_flags(db_connection, objects, import_api, disabled, demo):
+    imported = transfer()
+    workflow = imported["workflow_id"]
+    db_connection.update_document_fields(workflow, is_disabled=int(disabled), is_demo=int(demo))
+    response = import_api.get(f"/documents/{workflow}")
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["query_enabled"] is False
+    assert detail["is_disabled"] is disabled
+    assert detail["is_demo"] is demo
+    assert detail["source_type"] == "prepared_chunks"
