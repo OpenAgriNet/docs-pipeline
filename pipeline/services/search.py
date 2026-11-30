@@ -258,7 +258,7 @@ def run_search(
     instance_filter: Filter | None = None,
     store: Optional[VectorStore] = None,
 ) -> dict[str, Any]:
-    """Execute Marqo search + rerank for an already-authorized physical index."""
+    """Execute vector search + rerank for an already-authorized physical index."""
     search_mode = (payload.get("search_mode") or settings.get("searchMethod") or "HYBRID").upper()
     top_k = max(1, min(int(payload.get("top_k") or settings.get("limit") or 12), 50))
     candidate_multiplier = max(
@@ -280,7 +280,10 @@ def run_search(
     exclude_reference = bool(
         payload.get("exclude_reference", settings.get("excludeReference", True))
     )
-    alpha = float(payload.get("hybrid_alpha") or settings.get("alpha") or 0.6)
+    alpha_value = payload.get("hybrid_alpha")
+    if alpha_value is None:
+        alpha_value = settings.get("alpha")
+    alpha = float(0.6 if alpha_value is None else alpha_value)
     ranking_method = payload.get("ranking_method") or settings.get("rankingMethod") or "rrf"
     ef_search = int(payload.get("ef_search") or settings.get("efSearch") or 256)
     query_expansion_profile = (
@@ -313,7 +316,9 @@ def run_search(
                 "Use an index created with the passage schema that includes 'domain_tags' "
                 "(for example: documents-index-tags)."
             )
-    filters = all_of(reference_filter, tag_filter, instance_filter)
+    # Qdrant records always carry visibility; legacy Marqo indexes may not.
+    visibility_filter = Match("query_enabled", True) if getattr(type(store), "filters_query_visibility", False) else None
+    filters = all_of(reference_filter, tag_filter, instance_filter, visibility_filter)
     request = SearchQuery(text=effective_query, filters=filters, limit=candidate_cap,
         mode=search_mode.lower(), ef_search=ef_search, alpha=alpha,
         ranking_method=ranking_method, rrf_k=hybrid_rrf_k)
@@ -321,7 +326,7 @@ def run_search(
     try:
         result = store.search(index_name, request)
     except VectorStoreError as error:
-        raise SearchServiceError(f"Marqo search failed: {error}") from error
+        raise SearchServiceError(f"Vector search failed: {error}") from error
     hits = result.get("hits", [])
     hits = rerank_hits(query, hits, rerank_mode)
     final_hits = []
