@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import pytest
+from pipeline.search_query import Match, SearchQuery, all_of
 
 from pipeline import vector_store as vector_store_mod
 from pipeline.vector_store import (
@@ -89,7 +90,7 @@ def test_search_all_hits_pages_past_a_single_limit(fake_marqo):
     """GET status used to issue one limit=1000 search and drop the tail."""
     index = fake_marqo.add_index(INDEX, _records("big", "wf-big", 1400))
     hits = search_all_hits(
-        MarqoStore(), INDEX, "doc_id:big AND workflow_id:wf-big", ["doc_id", "chunk_num"], page_size=1000
+        MarqoStore(), INDEX, all_of(Match("doc_id", "big"), Match("workflow_id", "wf-big")), ["doc_id", "chunk_num"], page_size=1000
     )
     assert len(hits) == 1400
     assert len(index.searches) == 2
@@ -101,7 +102,7 @@ def test_search_all_hits_raises_at_the_retrievable_offset_cap(fake_marqo, monkey
     fake_marqo.add_index(INDEX, _records("cap", "wf-cap", 6))
     with pytest.raises(MarqoRetrievalTruncatedError):
         search_all_hits(
-            MarqoStore(), INDEX, "doc_id:cap AND workflow_id:wf-cap", ["doc_id", "chunk_num"], page_size=2
+            MarqoStore(), INDEX, all_of(Match("doc_id", "cap"), Match("workflow_id", "wf-cap")), ["doc_id", "chunk_num"], page_size=2
         )
 
 
@@ -206,7 +207,7 @@ def test_reads_wrap_backend_failures_in_vector_store_error(fake_marqo):
         lambda: store.get_settings(INDEX),
         lambda: store.get_stats(INDEX),
         lambda: store.field_names(INDEX),
-        lambda: store.search(INDEX, q="x"),
+        lambda: store.search(INDEX, SearchQuery(text="x")),
         lambda: store.get_document(INDEX, "missing"),
     ):
         with pytest.raises(VectorStoreError):
