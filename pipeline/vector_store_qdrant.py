@@ -1,18 +1,19 @@
 """Qdrant-backed :class:`~pipeline.vector_store.VectorStore`.
 
-Translates the Marqo-shaped kwargs used by ``run_search`` / ingest into Qdrant
-named-vector queries (dense E5 + sparse BM25). Filter strings stay in the
-existing ``field:value`` grammar and are parsed here only.
+Compiles backend-neutral search requests into Qdrant named-vector queries
+(dense E5 + sparse BM25) and typed payload conditions.
 """
 
 from __future__ import annotations
 
 import copy
 import os
+import math
 import re
 import uuid
 from typing import Any, Callable, Optional, Sequence
 
+from .search_query import Filter, Junction, Match, SearchQuery
 from .embedding import Embedder, SparseVector, ensure_passage_prefix, get_embedder, strip_e5_prefix
 from .vector_store import (
     AddResult,
@@ -64,20 +65,6 @@ _PAYLOAD_INDEXES: tuple[tuple[str, str], ...] = (
 _BOOL_TRUE = {"true", "1", "yes", "on"}
 _BOOL_FALSE = {"false", "0", "no", "off"}
 
-# Marqo filter atoms we generate today.
-_TERM_RE = re.compile(
-    r"""
-    (?P<field>[A-Za-z_][A-Za-z0-9_]*)
-    :
-    (?:
-        \((?P<paren>(?:\\.|[^\\)])*)\)
-        |
-        (?P<bare>[^\s\)]+)
-    )
-    """,
-    re.VERBOSE,
-)
-
 
 def qdrant_url() -> str:
     return (os.environ.get("QDRANT_URL") or _DEFAULT_QDRANT_URL).strip() or _DEFAULT_QDRANT_URL
@@ -127,85 +114,23 @@ def _as_bool(value: Any) -> bool:
     return bool(value)
 
 
-def _unescape(value: str) -> str:
-    return value.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
-
-
-def parse_filter_string(filter_string: str | None):
-    """Parse Marqo-style filter strings into a Qdrant Filter (or None).
-
-    Supports the clauses this pipeline emits: ``AND`` / ``OR``, ``field:value``,
-    ``field:(value)``, and parenthesised OR groups from ``any_of_filter``.
-    """
+def compile_filter(filters: Filter | None):
+    """Compile typed conditions; values are never interpreted as filter syntax."""
     from qdrant_client.http import models as rest
 
-    text = (filter_string or "").strip()
-    if not text:
+    def condition(expression):
+        if isinstance(expression, Match):
+            key = _DOMAIN_TAG_KEYS_FIELD if expression.field == "domain_tags" else expression.field
+            return rest.FieldCondition(key=key, match=rest.MatchValue(value=expression.value))
+        if isinstance(expression, Junction):
+            clauses = [condition(clause) for clause in expression.clauses]
+            return rest.Filter(**{"must" if expression.operator == "all" else "should": clauses})
+        raise VectorStoreError("Unsupported filter expression")
+
+    if filters is None:
         return None
-
-    def _condition(field: str, raw: str):
-        value = _unescape(raw)
-        if field in {"is_reference", "query_enabled"}:
-            return rest.FieldCondition(key=field, match=rest.MatchValue(value=_as_bool(value)))
-        if field in {"chunk_num", "token_count", "page_start", "page_end"}:
-            try:
-                return rest.FieldCondition(key=field, match=rest.MatchValue(value=int(value)))
-            except ValueError:
-                return rest.FieldCondition(key=field, match=rest.MatchValue(value=value))
-        if field == "domain_tags":
-            keys = tags_from_marqo_field(value)
-            if not keys:
-                # An empty tag clause must match nothing rather than everything.
-                return rest.FieldCondition(
-                    key=_DOMAIN_TAG_KEYS_FIELD, match=rest.MatchValue(value="__none__")
-                )
-            conditions = [
-                rest.FieldCondition(key=_DOMAIN_TAG_KEYS_FIELD, match=rest.MatchValue(value=key))
-                for key in keys
-            ]
-            if len(conditions) == 1:
-                return conditions[0]
-            return rest.Filter(must=conditions)
-        return rest.FieldCondition(key=field, match=rest.MatchValue(value=value))
-
-    def _parse_and_expr(expr: str):
-        parts = [part.strip() for part in re.split(r"\s+AND\s+", expr, flags=re.IGNORECASE) if part.strip()]
-        must = []
-        for part in parts:
-            must.append(_parse_atom(part))
-        if len(must) == 1:
-            return must[0]
-        return rest.Filter(must=must)
-
-    def _parse_atom(atom: str):
-        atom = atom.strip()
-        if atom.startswith("(") and atom.endswith(")"):
-            inner = atom[1:-1].strip()
-            if re.search(r"\s+OR\s+", inner, flags=re.IGNORECASE):
-                alts = [
-                    part.strip()
-                    for part in re.split(r"\s+OR\s+", inner, flags=re.IGNORECASE)
-                    if part.strip()
-                ]
-                return rest.Filter(should=[_parse_atom(alt) for alt in alts])
-            return _parse_and_expr(inner)
-        match = _TERM_RE.fullmatch(atom)
-        if not match:
-            raise VectorStoreError(f"Unsupported filter clause: {atom!r}")
-        field = match.group("field")
-        raw = match.group("paren") if match.group("paren") is not None else match.group("bare")
-        return _condition(field, raw)
-
-    try:
-        parsed = _parse_and_expr(text)
-    except VectorStoreError:
-        raise
-    except Exception as error:
-        raise VectorStoreError(f"Unable to parse filter_string={text!r}: {error}") from error
-
-    if isinstance(parsed, rest.Filter):
-        return parsed
-    return rest.Filter(must=[parsed])
+    compiled = condition(filters)
+    return compiled if isinstance(compiled, rest.Filter) else rest.Filter(must=[compiled])
 
 
 def _with_domain_tag_keys(payload: dict[str, Any]) -> dict[str, Any]:
@@ -351,6 +276,8 @@ def _fuse_hybrid_hits(
 class QdrantStore:
     """:class:`VectorStore` backed by Qdrant + external E5/BM25 embeddings."""
 
+    filters_query_visibility = True
+
     def __init__(
         self,
         *,
@@ -387,21 +314,21 @@ class QdrantStore:
 
     # -- reads ---------------------------------------------------------------
 
-    def search(self, index: str, **request: Any) -> dict:
+    def search(self, index: str, request: SearchQuery) -> dict:
         from qdrant_client.http import models as rest
 
+        if not isinstance(request, SearchQuery):
+            raise VectorStoreError("search requires a SearchQuery")
         try:
-            query = request.get("q") or ""
-            limit = int(request.get("limit") or 10)
-            offset = max(0, int(request.get("offset") or 0))
-            method = str(request.get("search_method") or "hybrid").strip().lower()
-            query_filter = parse_filter_string(request.get("filter_string"))
-            hybrid = request.get("hybrid_parameters") or {}
-            rrf_k = int(hybrid.get("rrfK") or hybrid.get("rrf_k") or 60)
-            alpha = min(1.0, max(0.0, float(hybrid.get("alpha", 0.6))))
-            ranking_method = str(
-                hybrid.get("rankingMethod") or hybrid.get("ranking_method") or "rrf"
-            )
+            query = request.text
+            limit = request.limit
+            offset = max(0, request.offset)
+            method = (request.mode or "hybrid").strip().lower()
+            query_filter = compile_filter(request.filters)
+            search_params = rest.SearchParams(hnsw_ef=request.ef_search) if request.ef_search is not None else None
+            rrf_k = request.rrf_k
+            alpha = min(1.0, max(0.0, request.alpha))
+            ranking_method = request.ranking_method
 
             # Filter-only enumeration (search_all_hits / backfill) uses q="".
             # Qdrant needs scroll for that; numeric offset must still advance pages.
@@ -427,6 +354,7 @@ class QdrantStore:
                     query=dense,
                     using=_DENSE_VECTOR,
                     query_filter=query_filter,
+                    search_params=search_params,
                     limit=limit,
                     offset=offset,
                     with_payload=True,
@@ -437,6 +365,7 @@ class QdrantStore:
                     query=sparse,
                     using=_SPARSE_VECTOR,
                     query_filter=query_filter,
+                    search_params=search_params,
                     limit=limit,
                     offset=offset,
                     with_payload=True,
@@ -450,6 +379,7 @@ class QdrantStore:
                     query=dense,
                     using=_DENSE_VECTOR,
                     query_filter=query_filter,
+                    search_params=search_params,
                     limit=prefetch_limit,
                     with_payload=True,
                 ).points
@@ -458,6 +388,7 @@ class QdrantStore:
                     query=sparse,
                     using=_SPARSE_VECTOR,
                     query_filter=query_filter,
+                    search_params=search_params,
                     limit=prefetch_limit,
                     with_payload=True,
                 ).points
@@ -503,6 +434,29 @@ class QdrantStore:
             if next_offset is None:
                 break
         return collected[offset : offset + limit]
+
+    def scan_hits(self, index: str, filters: Filter | None, attributes: list[str], *, page_size: int = 1000):
+        """Enumerate filter matches with Qdrant's cursor, without Marqo's offset cap."""
+        cursor = None
+        seen_cursors = set()
+        try:
+            while True:
+                points, next_cursor = self.client().scroll(
+                    collection_name=index, scroll_filter=compile_filter(filters),
+                    limit=page_size, offset=cursor, with_payload=True, with_vectors=False,
+                )
+                for point in points:
+                    yield _hit_from_point(point)
+                if next_cursor is None:
+                    break
+                if next_cursor in seen_cursors:
+                    raise VectorStoreError("Qdrant scroll cursor did not advance")
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
+        except VectorStoreError:
+            raise
+        except Exception as error:
+            raise VectorStoreError(str(error)) from error
 
     def get_document(self, index: str, doc_id: str) -> dict:
         try:
@@ -674,8 +628,8 @@ class QdrantStore:
         try:
             names = {collection.name for collection in self.client().get_collections().collections}
             return index in names
-        except Exception:
-            return False
+        except Exception as error:
+            raise VectorStoreError(f"Unable to establish whether collection exists: {error}") from error
 
     def describe_index(self, index: str) -> IndexSchemaReport:
         if not self.index_exists(index):
@@ -813,7 +767,6 @@ class QdrantStore:
             self.create_index(index, passage_index_settings())
 
         batches = 0
-        all_errors: list[dict] = []
         size = max(1, int(batch_size))
         try:
             for start in range(0, len(records), size):
@@ -850,6 +803,11 @@ class QdrantStore:
                     for record, body in zip(batch, bare)
                 ]
                 sparse_list = self.embedder.embed_sparse_plain(lexical_texts)
+                if len(dense_vectors) != len(flat_windows) or len(sparse_list) != len(batch):
+                    raise VectorStoreError("Embedding count does not match the input batch")
+                for vector in dense_vectors:
+                    if len(vector) != self.embedder.dense_dim or not all(math.isfinite(v) for v in vector):
+                        raise VectorStoreError("Embedding dimension or values are invalid")
                 points = []
                 vector_offset = 0
                 for record, windows, sparse in zip(batch, windows_by_record, sparse_list):
@@ -874,7 +832,7 @@ class QdrantStore:
                     on_batch([], {"errors": False, "items": [{"status": 200} for _ in batch]})
         except Exception as error:
             raise VectorStoreError(str(error)) from error
-        return AddResult(batches=batches, errors=all_errors)
+        return AddResult(batches=batches, errors=[])
 
     def delete_index(self, index: str) -> None:
         try:
@@ -901,7 +859,7 @@ class QdrantStore:
         if not self.index_exists(index):
             raise VectorStoreError(f"Index '{index}' not found")
 
-        text_keys = {"text", "text_for_embedding"}
+        text_keys = {"text", "text_for_embedding", "description"}
         payload_only: list[dict] = []
         with_text: list[dict] = []
         for record in records:

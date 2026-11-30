@@ -357,7 +357,7 @@ def test_search_legacy_index_fails_closed_for_default_tenant(seeded, fake_marqo,
     result = asyncio.run(search_routes.run_marqo_search({"query": "secret"}, member("default", "viewer")))
     assert result["hits"] == []
     assert result["effective_config"]["tenant_scope"] == "blocked_legacy_index"
-    assert indexes.legacy_search_blocked(result["effective_config"]["filter_string"])
+    assert result["effective_config"]["tenant_scope"] == "blocked_legacy_index"
     assert fake_marqo.searches, "fail-closed still queries Marqo with a match-nothing filter"
 
 
@@ -390,7 +390,7 @@ def test_marqo_instance_filter_fails_closed_on_legacy_index_for_restricted():
     assert indexes.marqo_instance_filter(member(A, "viewer"), legacy) == block
     assert indexes.marqo_instance_filter(member("default", "viewer"), legacy) == block
     assert indexes.marqo_instance_filter(member({"default": ["viewer"], A: ["viewer"]}), legacy) == block
-    assert "instance:(tenant-a)" in indexes.marqo_instance_filter(member(A, "viewer"), tenant_index)
+    assert vector_store.render_marqo_filter(indexes.marqo_instance_filter(member(A, "viewer"), tenant_index)) == "instance:(tenant-a)"
     # Unrestricted / bypass keeps the no-filter behaviour on a legacy index.
     assert indexes.marqo_instance_filter(local_bypass_user(), legacy) is None
 

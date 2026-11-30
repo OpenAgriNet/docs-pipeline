@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("qdrant_client")
 
+from pipeline.search_query import Match, SearchQuery, all_of
 from pipeline.embedding import (
     SparseVector,
     ensure_passage_prefix,
@@ -24,7 +25,7 @@ from pipeline.vector_store import (
 from pipeline.vector_store_qdrant import (
     _DOMAIN_TAG_KEYS_FIELD,
     _payload_from_record,
-    parse_filter_string,
+    compile_filter,
     record_id_to_point_id,
     sentence_windows,
 )
@@ -60,7 +61,7 @@ def test_record_id_to_point_id_is_stable_uuid():
 
 
 def test_parse_filter_is_reference_false():
-    filt = parse_filter_string("is_reference:false")
+    filt = compile_filter(Match("is_reference", False))
     assert filt is not None
     assert filt.must
     cond = filt.must[0]
@@ -69,7 +70,7 @@ def test_parse_filter_is_reference_false():
 
 
 def test_parse_filter_and_instance():
-    filt = parse_filter_string("is_reference:false AND instance:(amul)")
+    filt = compile_filter(all_of(Match("is_reference", False), Match("instance", "amul")))
     assert filt is not None
     assert len(filt.must) == 2
     keys = {cond.key for cond in filt.must}
@@ -77,7 +78,7 @@ def test_parse_filter_and_instance():
 
 
 def test_parse_filter_domain_tag():
-    filt = parse_filter_string("domain_tags:(|species:cattle|)")
+    filt = compile_filter(Match("domain_tags", "species:cattle"))
     assert filt is not None
     cond = filt.must[0]
     assert cond.key == _DOMAIN_TAG_KEYS_FIELD
@@ -85,8 +86,8 @@ def test_parse_filter_domain_tag():
 
 
 def test_parse_filter_domain_tag_does_not_match_prefix_sibling():
-    cattle = parse_filter_string("domain_tags:(|species:cattle|)")
-    breed = parse_filter_string("domain_tags:(|species:cattle-breed|)")
+    cattle = compile_filter(Match("domain_tags", "species:cattle"))
+    breed = compile_filter(Match("domain_tags", "species:cattle-breed"))
     cattle_cond = cattle.must[0]
     breed_cond = breed.must[0]
     assert cattle_cond.key == _DOMAIN_TAG_KEYS_FIELD
@@ -105,7 +106,7 @@ def test_payload_stores_exact_domain_tag_keys_not_pipe_string():
     assert breed[_DOMAIN_TAG_KEYS_FIELD] == ["species:cattle-breed"]
     assert cattle["domain_tags"] == "|species:cattle|"
     assert breed["domain_tags"] == "|species:cattle-breed|"
-    cattle_filter = parse_filter_string("domain_tags:(|species:cattle|)")
+    cattle_filter = compile_filter(Match("domain_tags", "species:cattle"))
     cond = cattle_filter.must[0]
     assert cond.match.value in cattle[_DOMAIN_TAG_KEYS_FIELD]
     assert cond.match.value not in breed[_DOMAIN_TAG_KEYS_FIELD]
@@ -422,9 +423,9 @@ def test_scroll_page_honors_numeric_offset():
             return batch, nxt
 
     store = QdrantStore(url="http://qdrant.test:6333", client=_FakeClient())
-    page0 = store.search("idx", q="", limit=2, offset=0)["hits"]
-    page1 = store.search("idx", q="", limit=2, offset=1)["hits"]
-    page10 = store.search("idx", q="", limit=2, offset=10)["hits"]
+    page0 = store.search("idx", SearchQuery(limit=2, offset=0))["hits"]
+    page1 = store.search("idx", SearchQuery(limit=2, offset=1))["hits"]
+    page10 = store.search("idx", SearchQuery(limit=2, offset=10))["hits"]
     assert [hit["_id"] for hit in page0] == ["r0", "r1"]
     assert [hit["_id"] for hit in page1] == ["r1", "r2"]
     assert [hit["_id"] for hit in page10] == ["r10", "r11"]
@@ -508,3 +509,20 @@ def test_set_query_enabled_uses_set_payload():
     assert result["failed"] == []
     assert calls[0]["points"] == [record_id_to_point_id(record_id)]
     assert calls[0]["payload"]["query_enabled"] is False
+
+
+def test_operator_like_values_are_literal_in_qdrant():
+    value = "tenant) OR instance:(other AND foo"
+    result = compile_filter(Match("instance", value))
+    assert result.must[0].match.value == value
+
+
+def test_cursor_scan_rejects_nonadvancing_cursor():
+    from types import SimpleNamespace
+    from pipeline.vector_store_qdrant import QdrantStore
+    from pipeline.vector_store import VectorStoreError, search_all_hits
+    class Client:
+        def scroll(self, **kwargs):
+            return [SimpleNamespace(id="a", payload={"record_id": "a"})], "same"
+    with pytest.raises(VectorStoreError, match="cursor did not advance"):
+        search_all_hits(QdrantStore(client=Client()), "idx", None, ["doc_id"])

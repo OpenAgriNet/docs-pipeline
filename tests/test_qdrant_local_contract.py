@@ -8,6 +8,7 @@ import pytest
 
 qdrant_client = pytest.importorskip("qdrant_client")
 
+from pipeline.search_query import Match, SearchQuery, all_of
 from pipeline.embedding import EmbeddedBatch, SparseVector
 from pipeline.vector_store_qdrant import QdrantStore, record_id_to_point_id
 
@@ -71,8 +72,8 @@ def test_search_respects_tenant_and_visibility_filters(store, method):
     records[1]["query_enabled"] = False
     store.add_documents("vet", records)
     hits = store.search(
-        "vet", q="alpha", search_method=method,
-        filter_string="instance:(tenant-a) AND query_enabled:true", limit=10,
+        "vet", SearchQuery(text="alpha", mode=method,
+            filters=all_of(Match("instance", "tenant-a"), Match("query_enabled", True)), limit=10),
     )["hits"]
     assert [hit["_id"] for hit in hits] == [_record(1)["_id"]]
 
@@ -109,7 +110,7 @@ def test_lexical_search_does_not_call_dense_embedding_service(store, monkeypatch
         raise AssertionError("lexical search must not compute dense embeddings")
 
     monkeypatch.setattr(store.embedder, "embed_queries", unavailable)
-    assert store.search("vet", q="alpha", search_method="LEXICAL")["hits"]
+    assert store.search("vet", SearchQuery(text="alpha", mode="LEXICAL"))["hits"]
 
 
 def test_lexical_search_includes_description_like_marqo(store):
@@ -117,7 +118,7 @@ def test_lexical_search_includes_description_like_marqo(store):
     record["description"] = "parvo_unique clinical summary"
     store.add_documents("vet", [record])
 
-    hits = store.search("vet", q="parvo_unique", search_method="LEXICAL")["hits"]
+    hits = store.search("vet", SearchQuery(text="parvo_unique", mode="LEXICAL"))["hits"]
 
     assert [hit["_id"] for hit in hits] == [record["_id"]]
 
@@ -218,3 +219,65 @@ def test_visibility_patch_reports_partial_backend_failure(store, monkeypatch):
     assert result["succeeded_ids"] == [first]
     assert [failure["_id"] for failure in result["failed"]] == [second]
     assert store.get_document("vet", second)["query_enabled"] is True
+
+
+def test_search_service_hides_disabled_records_without_caller_filter(store, db_connection):
+    from pipeline.services.search import run_search
+    records = [_record(1), _record(2)]
+    records[1]["query_enabled"] = False
+    store.add_documents("vet", records)
+    result = run_search(index_name="vet", query="alpha", settings={}, payload={}, store=store)
+    assert [hit["_id"] for hit in result["hits"]] == [records[0]["_id"]]
+
+
+def test_qdrant_outage_is_not_confirmed_missing_or_clean(store, monkeypatch):
+    from pipeline.vector_store import VectorStoreError
+    store.add_documents("vet", [_record(1)])
+    original = store.client().get_collections
+    def unavailable():
+        raise ConnectionError("injected outage")
+    monkeypatch.setattr(store.client(), "get_collections", unavailable)
+    with pytest.raises(VectorStoreError, match="Unable to establish"):
+        store.index_exists("vet")
+    result = store.delete_document("shared-content", "vet", workflow_id="wf-a")
+    assert "error" in result
+    assert result.get("reason") != "index_missing"
+    monkeypatch.setattr(store.client(), "get_collections", original)
+    assert store.get_stats("vet")["numberOfDocuments"] == 1
+    assert store.index_exists("absent") is False
+
+
+def test_cursor_scan_does_not_inherit_marqo_offset_limit(store):
+    from pipeline.vector_store import search_all_hits
+    # Real SDK with >10,000 matching chunks, not a mock offset response.
+    store.add_documents("vet", [_record(i) for i in range(10005)], batch_size=200)
+    hits = search_all_hits(store, "vet", Match("workflow_id", "wf-a"), ["doc_id"])
+    assert len(hits) == len({hit["_id"] for hit in hits}) == 10005
+
+
+def test_description_patch_updates_lexical_vectors(store):
+    store.add_documents("vet", [_record(1)])
+    store.update_documents("vet", [{"_id": _record(1)["_id"], "description": "parvo_unique"}])
+    hits = store.search("vet", SearchQuery(text="parvo_unique", mode="LEXICAL"))["hits"]
+    assert [h["_id"] for h in hits] == [_record(1)["_id"]]
+
+
+@pytest.mark.parametrize("fault", ["dense_count", "sparse_count", "dimension", "nonfinite"])
+def test_invalid_embeddings_never_silently_drop_records(store, monkeypatch, fault):
+    records = [_record(1), _record(2)]
+    original_dense = store.embedder.embed_passages
+    original_sparse = store.embedder.embed_sparse_plain
+    def broken_dense(texts):
+        batch = original_dense(texts)
+        if fault == "dense_count":
+            return EmbeddedBatch(dense=batch.dense[:-1], sparse=batch.sparse)
+        batch.dense[0] = [1.0] if fault == "dimension" else [float("nan"), 0., 0., 0.]
+        return batch
+    if fault == "sparse_count":
+        monkeypatch.setattr(store.embedder, "embed_sparse_plain", lambda texts: original_sparse(texts)[:-1])
+    else:
+        monkeypatch.setattr(store.embedder, "embed_passages", broken_dense)
+    from pipeline.vector_store import VectorStoreError
+    with pytest.raises(VectorStoreError, match="Embedding"):
+        store.add_documents("vet", records)
+    assert store.get_stats("vet")["numberOfDocuments"] == 0
