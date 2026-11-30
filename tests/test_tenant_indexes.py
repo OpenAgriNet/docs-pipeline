@@ -429,3 +429,16 @@ def test_qdrant_provision_and_delete_use_mapped_collection(db_connection, monkey
     assert store.create_index.call_args.args[0] == "vet-shadow"
     asyncio.run(tenant_routes.delete_tenant_index("tenant-a", "vet", member("tenant-a", "admin"), force=True))
     store.delete_index.assert_called_once_with("vet-shadow")
+
+
+@pytest.mark.parametrize("method", ["settings", "stats"])
+def test_qdrant_metadata_routes_use_authorized_mapped_name(db_connection, monkeypatch, method):
+    from pipeline.routers import search as search_routes
+    db_mod.create_index_row("tenant-a", "vet", "t-tenant-a-vet", is_default=True)
+    monkeypatch.setenv("VECTOR_STORE_BACKEND", "qdrant")
+    monkeypatch.setenv("QDRANT_INDEX_MAP", "t-tenant-a-vet=vet-shadow")
+    store = MagicMock()
+    monkeypatch.setattr(vector_store, "get_vector_store", lambda: store)
+    route = getattr(search_routes, f"get_marqo_index_{method}")
+    asyncio.run(route("t-tenant-a-vet", member("tenant-a", "viewer")))
+    getattr(store, f"get_{method}").assert_called_once_with("vet-shadow")

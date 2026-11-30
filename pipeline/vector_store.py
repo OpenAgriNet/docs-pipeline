@@ -715,11 +715,13 @@ def search_all_hits(
 ) -> list[dict]:
     """Return every hit matching typed ``filters``, paging until empty.
 
-    A single ``limit=1000`` search silently dropped the tail of large documents
-    on GET status. Offset paging is used here (status cannot delete-to-advance
+    Qdrant delegates to a cursor scan. On Marqo, a single ``limit=1000``
+    search silently dropped the tail of large documents on GET status. Offset paging is used here (status cannot delete-to-advance
     like purge). If the next page would require ``offset >= 10000``, raise
     :class:`MarqoRetrievalTruncatedError` rather than return a partial list.
     """
+    if callable(getattr(type(store), "scan_hits", None)):
+        return list(store.scan_hits(index_name, filters, attributes_to_retrieve, page_size=page_size))
     hits: list[dict] = []
     seen: set[str] = set()
     offset = 0
@@ -831,8 +833,8 @@ class AddResult:
 class VectorStore(Protocol):
     """Operations the pipeline needs from a vector backend.
 
-    Implemented today only by :class:`MarqoStore`. This is where a second backend
-    would plug in; outside this module nothing should import a backend client.
+    Implemented by MarqoStore and QdrantStore. Callers use typed requests;
+    backend SDKs and filter syntax stay inside their adapters.
     """
 
     @property
@@ -861,7 +863,7 @@ class VectorStore(Protocol):
         ...
 
     def index_exists(self, index: str) -> bool:
-        """True when the index exists. Never raises."""
+        """True when existence is confirmed; unavailable Qdrant raises VectorStoreError."""
         ...
 
     def describe_index(self, index: str) -> IndexSchemaReport:

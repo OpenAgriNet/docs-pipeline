@@ -91,3 +91,18 @@ python -m pytest tests/test_vector_store_qdrant.py tests/test_qdrant_local_contr
 
 These checks validate the pipeline backend contract. Merging this adapter does
 not change a running deployment or establish retrieval relevance.
+
+
+## Search and failure contracts
+
+Callers pass `SearchQuery` and typed field conditions. Each adapter compiles its
+own filter; Qdrant does not parse Marqo syntax. Pipeline question search requires
+`query_enabled=true` on Qdrant; filter-only status scans include disabled records.
+Dense search honors `ef_search`, and hybrid alpha accepts zero. Description edits
+refresh the lexical representation as well as preserving the passage payload.
+
+Collection absence is confirmed only by a successful collection listing. An
+outage raises an error, so a failed cleanup cannot be reported as completed
+(#200). Large-document status reads use Qdrant cursors rather than Marqo's
+10,000-offset limit. Invalid embedding counts, dimensions and nonfinite values
+are rejected before upserting that batch.
