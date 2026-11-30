@@ -14,6 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.vector_store import default_physical_index, get_vector_store  # noqa: E402
+from pipeline.search_query import SearchQuery
 
 
 def count_unique_doc_ids(
@@ -41,10 +42,7 @@ def count_unique_doc_ids(
         while offset < total_docs:
             results = store.search(
                 index,
-                q="",
-                limit=batch_size,
-                offset=offset,
-                attributes_to_retrieve=["doc_id"],
+                SearchQuery(limit=batch_size, offset=offset, attributes=("doc_id",)),
             )
 
             hits = results.get("hits", [])

@@ -43,7 +43,7 @@ def test_run_search_happy_path_calls_store_and_caps_per_doc():
     result = run_search(index_name="documents-index", query="milk", settings=settings, payload={}, store=store)
     store.search.assert_called_once()
     assert store.search.call_args.args[0] == "documents-index"
-    assert store.search.call_args.kwargs["q"].startswith("query:")
+    assert store.search.call_args.args[1].text.startswith("query:")
     assert [h["doc_id"] for h in result["hits"]] == ["d1", "d1", "d2"], "two per document"
     assert result["final_count"] == 3
     assert result["candidate_count"] == 4
