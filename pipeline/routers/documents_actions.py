@@ -413,7 +413,8 @@ async def bulk_reindex_documents(
             results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=False, action="reindex", message=f"invalid_stage:{doc.get('stage')}"))
             continue
         try:
-            document_service.require_standard_ingestion(doc)
+            if doc.get("source_type") == "prepared_chunks" and not doc.get("ingested_at"):
+                document_service.require_standard_ingestion(doc)
         except HTTPException as exc:
             results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=False, action="reindex", message=exc.detail))
             continue

@@ -266,8 +266,9 @@ def list_available_actions(doc: dict, current_job: Optional[dict] = None) -> lis
         actions = [action for action in actions if action not in {
             "retry_ocr", "force_ocr", "retry_translation", "retry_chunking",
             "approve_ocr", "approve_translation", "approve_chunks", "approve_ingestion",
-            "reingest_document", "set_query_enabled",
         }]
+        if not doc.get("ingested_at"):
+            actions = [action for action in actions if action not in {"reingest_document", "set_query_enabled"}]
     return sorted(set(actions))
 
 

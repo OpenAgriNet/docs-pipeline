@@ -178,7 +178,8 @@ waiting on these IDs. The import-specific DEV publication/retry flow remains in
 slice 4. Generic single/bulk reingestion and search enablement are blocked for stored
 prepared records until the dedicated publication slice is present, including
 bulk dry runs. This prevents bypassing its destination/verification policy or
-clearing the imported exclusion choices.
+clearing the imported exclusion choices. Document list/detail responses both
+report the persisted search, disabled and demo flags.
 Payload preparation preserves the exact curated text and explicit reference
 flags (both true and false); regular OCR/chunking records retain their existing
 cleanup and inference.
