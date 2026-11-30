@@ -4,6 +4,7 @@ import hashlib
 from fastapi import APIRouter, HTTPException, Path as PathParam, Query, Request
 from typing import Optional
 from .. import db, vector_store
+from ..search_query import Match, all_of
 from ..auth.deps import RequireAdmin, RequireReview, RequireSearch
 from ..auth.permissions import Permission
 from ..models import ChunkTagsUpdate, ChunkUpdate, DocumentStage, PageUpdate
@@ -657,15 +658,16 @@ async def get_document_marqo_status(
             workflow_scope = None
     except vector_store.VectorStoreError:
         workflow_scope = workflow_id
-    filter_string = vector_store.merge_filter_strings(
-        vector_store.marqo_doc_scope_filter(marqo_doc_id, workflow_scope),
+    filters = all_of(
+        Match("doc_id", marqo_doc_id),
+        Match("workflow_id", workflow_scope) if workflow_scope else None,
         indexes.marqo_instance_filter(user, indexes.IndexSettingsView(store, index_name)),
     )
     try:
         raw_hits = vector_store.search_all_hits(
             store,
             index_name,
-            filter_string,
+            filters,
             [
                 "doc_id",
                 "filename",
