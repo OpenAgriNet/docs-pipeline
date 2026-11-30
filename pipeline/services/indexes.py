@@ -144,6 +144,17 @@ def create_marqo_index_with_schema(
     return settings
 
 
+def _prepared_purge_scope(workflow_id: str | None) -> dict:
+    # Only this SQL-owned source kind guarantees fully stamped ownership.
+    # Standard/legacy records retain the existing ambiguity safeguards.
+    doc = db.get_document(workflow_id) if workflow_id else None
+    if doc and doc.get("source_type") == "prepared_chunks":
+        if not doc.get("instance"):
+            raise ValueError("Prepared import has no owning instance")
+        return {"instance": doc["instance"]}
+    return {}
+
+
 def delete_single_chunk_from_marqo(
     document_id: str,
     chunk_num: int,
@@ -155,6 +166,7 @@ def delete_single_chunk_from_marqo(
         chunk_num,
         index_name,
         workflow_id=workflow_id,
+        **_prepared_purge_scope(workflow_id),
     )
 
 
@@ -167,6 +179,7 @@ def delete_chunks_from_marqo(
         document_id,
         index_name,
         workflow_id=workflow_id,
+        **_prepared_purge_scope(workflow_id),
     )
 
 

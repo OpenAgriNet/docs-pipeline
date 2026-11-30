@@ -448,3 +448,42 @@ def test_busy_prepared_row_preserves_bulk_helper_skip_contract(imports):
     seed_document(imports.db, "ordinary", instance="a", chunks=["Ordinary content"])
     assert document_for_user_or_none(workflow, imports.users["curator"], Permission.REVIEW) is None
     assert document_for_user_or_none("ordinary", imports.users["curator"], Permission.REVIEW)["workflow_id"] == "ordinary"
+
+
+@pytest.mark.parametrize("operation", ["query-off", "disable"])
+def test_prepared_pause_preserves_curated_exclusions_and_requires_verified_retry(imports, operation):
+    env = imports
+    wf = upload(env, [{"chunk_number": 1, "text": "Publish"},
+                      {"chunk_number": 2, "text": "Keep excluded", "is_excluded": True}]).json()["workflow_id"]
+    publish(env, wf)
+    env.api.headers["Authorization"] = "Bearer admin"
+    if operation == "disable":
+        response = env.api.delete(f"/documents/{wf}")
+        assert response.status_code == 200, response.text
+        assert env.api.post(f"/documents/{wf}/restore").status_code == 200
+    else:
+        response = env.api.post(f"/documents/{wf}/query-enabled", json={"query_enabled": False})
+        assert response.status_code == 200, response.text
+    assert [row["is_excluded"] for row in env.db.get_chunks(wf, include_excluded=True)] == [False, True]
+    assert not env.store.index(TARGET).records
+    assert env.api.post(f"/documents/{wf}/query-enabled", json={"query_enabled": True}).status_code == 409
+    assert not env.db.get_document(wf)["query_enabled"]
+    actions = env.api.get(f"/documents/{wf}").json()["available_actions"]
+    assert "retry_import" in actions and "set_query_enabled" not in actions
+    assert env.api.post(f"/documents/{wf}/retry-import").status_code == 202
+    assert publish(env, wf)["verified"]
+    assert [r["chunk_num"] for r in env.store.index(TARGET).records] == [1]
+    assert env.db.get_document(wf)["query_enabled"]
+
+
+@pytest.mark.parametrize("route", ["retry-import", "reingest"])
+def test_verified_import_runtime_outage_returns_503_without_changing_receipt(imports, route):
+    wf = upload(imports).json()["workflow_id"]
+    publish(imports, wf)
+    previous = import_state.publication(wf)
+    imports.temporal.get_workflow_handle.return_value.describe.side_effect = ConnectionError("offline")
+    response = imports.api.post(f"/documents/{wf}/{route}")
+    assert response.status_code == 503, response.text
+    assert import_state.publication(wf) == previous
+    assert imports.db.get_document(wf)["query_enabled"]
+    assert imports.db.get_latest_document_job(wf)["status"] == "completed"

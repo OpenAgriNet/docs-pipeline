@@ -254,8 +254,9 @@ Publication states are `prepared` → `queued` → `indexing` → `verified`, wi
 `start_unknown`, `failed` and `cleanup_failed` recovery states. Query enablement
 stays false until verification succeeds. API mutations are blocked while an
 attempt is in progress; a source fingerprint is checked again before committing
-success. Per-document POSIX locks on the shared SQLite volume serialize API and
-worker operations without holding a SQLite writer lock during network calls.
+success. Per-document POSIX locks on the shared SQLite volume serialize publication,
+retry reservation and upload recovery without holding a SQLite writer lock during
+network calls.
 API and workers must run matching feature code with the same DB volume and target
 configuration before enabling the endpoint. Do not enable only the API while old
 workers still consume the same queue.
@@ -265,12 +266,23 @@ reuses saved chunks/artifacts. It never asks for the file again or changes the
 pinned target. An unconfirmed start restarts the same deterministic Temporal ID;
 a known running execution is not duplicated. Terminal failures get a new tracked
 attempt. Explicit retries also repair previously verified data removed externally.
+Turning queries off or disabling a prepared document preserves its curated chunk
+exclusions. After restore/query-off, retry the import to republish and verify;
+the generic query-enable toggle cannot mark a purged import searchable. Available
+actions expose the retry path, and both retry/reingest routes return HTTP 503
+without changing a verified receipt when Temporal cannot be reached.
 Generic reingestion of prepared documents delegates to the same pinned path;
 untracked prepared records cannot bypass it. Each prepared activity has one
 execution attempt; failures are explicit and retried through this endpoint.
 
-On indexing/readback failure, only records of this generated workflow are purged.
-Failed cleanup is reported, and success is never inferred from a batch count.
+On indexing/readback failure, cleanup matches document ID, generated workflow and
+owning tenant exactly. Other tenants can publish the same logical document ID into
+the shared collection. This stricter mode never falls back to a document-ID-only
+purge; existing legacy ambiguity guards remain unchanged. Qdrant deletes the actual
+matched point IDs rather than trusting a payload's `record_id`. After failure,
+exact expected IDs are checked for absence as well: damaged ownership metadata
+must not hide remaining records behind a successful filter purge. Failed or
+unconfirmable cleanup stays `cleanup_failed`; batch counts never prove success.
 A crashed worker is reconciled against its execution before retry. A crashed
 pre-document upload has a durable object-key journal: reposting after a five-minute
 grace period can remove only those abandoned keys, subject to actor/admin checks

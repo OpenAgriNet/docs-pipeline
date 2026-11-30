@@ -59,6 +59,11 @@ async def reingest_document(
             pub = await import_jobs.start_or_retry(workflow_id)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, {"message": "Import runtime is unavailable; existing attempt is unchanged",
+                                      "workflow_id": workflow_id}) from exc
         return {"workflow_id": workflow_id, "status": pub["status"], "job_id": pub["job_id"]}
     document_service.require_standard_ingestion(doc)
     if not document_service.reingest_allowed(doc):

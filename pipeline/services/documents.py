@@ -269,6 +269,8 @@ def list_available_actions(doc: dict, current_job: Optional[dict] = None) -> lis
         }]
         if not doc.get("ingested_at"):
             actions = [action for action in actions if action not in {"reingest_document", "set_query_enabled"}]
+        if not doc.get("query_enabled"):
+            actions = [action for action in actions if action != "set_query_enabled"]
         if stage in {"ready_for_ingestion", "failed", "completed"} and not job_running:
             from .. import import_state
             if import_state.publication(doc["workflow_id"]):

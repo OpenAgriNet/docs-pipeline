@@ -59,7 +59,6 @@ async def import_chunks(
 ):
     """Save prepared chunks and queue a verified import into the configured DEV index."""
     from ..services import chunk_import, import_jobs
-    from .. import import_state
     tenant = access.resolve_create_instance(user, instance)
     try:
         target = import_jobs.dev_target(tenant)
@@ -676,7 +675,7 @@ async def disable_document(
 
     This performs a soft delete:
     - Marks the document as disabled in SQLite (hidden from list by default)
-    - Turns query_enabled off and marks all SQLite chunks as excluded
+    - Turns query_enabled off; prepared imports keep their curated exclusion flags
     - Optionally removes all chunks from Marqo search index
     - Cancels the workflow if still running
     - MinIO artifacts stay unless purge_artifacts=true (explicit, default false)
@@ -728,7 +727,8 @@ async def disable_document(
     db.set_document_disabled(workflow_id, True)
     # Same semantics as unchecking Include: off for queries until reingest after restore.
     db.set_document_query_enabled(workflow_id, False)
-    result["chunks_excluded"] = db.set_all_chunks_excluded(workflow_id, True)
+    result["chunks_excluded"] = (0 if doc.get("source_type") == "prepared_chunks"
+                                 else db.set_all_chunks_excluded(workflow_id, True))
 
     result["artifact_purge"] = artifact_service.purge_document_artifacts(
         workflow_id, apply=purge_artifacts
@@ -792,8 +792,8 @@ async def restore_document(workflow_id: str, user: RequireAdmin):
     """
     Restore a soft-deleted (disabled) document into the list.
 
-    Chunks stay excluded and out of Marqo until the operator enables the
-    document for queries and reingests.
+    Standard chunks stay excluded until enablement and reingestion. Prepared
+    imports retain their exclusions and require a verified DEV import retry.
     """
     doc = access.require_document_for_user(workflow_id, user, permission=Permission.ADMIN)
 
@@ -859,15 +859,17 @@ async def set_document_query_enabled(
     When disabled: all chunks are excluded (same as unchecking Include on each)
     and fully removed from Marqo. When enabled: chunks are included again and
     reindex is marked required (reingest republishes to Marqo).
-    This does not soft-delete the document (it stays in the list).
+    Prepared imports retain their per-chunk exclusions; retry and verify their
+    import to enable search again. This does not soft-delete the document.
     """
     doc = access.require_document_for_user(workflow_id, user, permission=Permission.ADMIN)
     was_enabled = bool(doc["query_enabled"]) if doc.get("query_enabled") is not None else True
     if body.query_enabled and doc.get("source_type") == "prepared_chunks":
         from .. import import_state
         pub = import_state.publication(workflow_id)
-        if not pub or pub["status"] != "verified":
-            raise HTTPException(409, "Verify the DEV import before enabling it for queries")
+        if (not pub or pub["status"] != "verified" or not was_enabled
+                or doc.get("is_disabled") or doc.get("reindex_required")):
+            raise HTTPException(409, "Retry and verify the DEV import before enabling it for queries")
     chunks_touched = 0
     marqo_deleted = 0
 
@@ -883,7 +885,8 @@ async def set_document_query_enabled(
             logical_index=doc.get("index"),
         )
         marqo_deleted = int(marqo_result.get("deleted", 0) or 0)
-        chunks_touched = db.set_all_chunks_excluded(workflow_id, True)
+        chunks_touched = (0 if doc.get("source_type") == "prepared_chunks"
+                          else db.set_all_chunks_excluded(workflow_id, True))
         updated = db.set_document_query_enabled(workflow_id, False) or doc
     elif not was_enabled and body.query_enabled:
         updated = db.set_document_query_enabled(workflow_id, True) or doc

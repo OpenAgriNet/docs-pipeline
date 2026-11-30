@@ -112,7 +112,7 @@ def test_qdrant_failed_publication_is_scoped_and_retry_repairs_it(qd, monkeypatc
             read = QdrantStore.get_documents
             def invalid(self, *args, **kwargs):
                 found = read(self, *args, **kwargs)
-                if failure == "corrupt":
+                if failure == "corrupt" and found:
                     found[0]["is_reference"] = True
                     return found
                 return found[:-1]
@@ -204,3 +204,98 @@ def test_qdrant_verifies_full_10000_chunk_import_without_search_pagination(qd, m
     assert publish(qd, wf)["records_ingested"] == 10_000
     assert batches == [100] * 100
     assert qd.client.count(qd.collection).count == 10_000
+
+
+def test_shared_collection_allows_same_document_id_and_isolates_lifecycle(qd, monkeypatch):
+    qd.db.create_tenant_row("b")
+    qd.db.create_index_row("b", "import_dev", "t-b-import_dev", is_default=False)
+    monkeypatch.setenv("CHUNK_IMPORT_DEV_TARGETS", '{"a":"import_dev","b":"import_dev"}')
+    monkeypatch.setenv("QDRANT_INDEX_MAP", f"{TARGET}=final-test,t-b-import_dev=final-test")
+    first = upload(qd).json()["workflow_id"]
+    assert publish(qd, first)["verified"]
+    qd.api.headers["Authorization"] = "Bearer foreign"
+    response = upload(qd, [{"chunk_number": 3, "text": "Tenant B guidance"}], instance="b")
+    assert response.status_code == 202, response.text
+    second = response.json()["workflow_id"]
+    assert publish(qd, second)["verified"]
+    assert records(qd, first)[0]["text"] == "Milk guidance"
+    assert records(qd, second)[0]["text"] == "Tenant B guidance"
+    assert qd.api.post(f"/documents/{second}/retry-import").status_code == 202
+    with monkeypatch.context() as patch:
+        patch.setattr(QdrantStore, "get_documents", lambda *a, **k: [])
+        with pytest.raises(RuntimeError, match="readback"):
+            publish(qd, second)
+    assert len(records(qd, first)) == 1 and records(qd, second) == []
+    assert qd.api.post(f"/documents/{second}/retry-import").status_code == 202
+    assert publish(qd, second)["verified"]
+    assert qd.api.delete(f"/documents/{second}/chunks/3").status_code == 200
+    assert records(qd, second) == [] and len(records(qd, first)) == 1
+    # A fresh prepared workflow with no records can also be disabled safely.
+    response = qd.api.delete(f"/documents/{second}")
+    assert response.status_code == 200, response.text
+    assert len(records(qd, first)) == 1
+
+
+def test_purge_uses_matched_point_identity_even_if_record_id_payload_is_corrupt(qd):
+    from pipeline.vector_store_qdrant import record_id_to_point_id
+    first = {"_id": hashlib.md5(b"first").hexdigest(), "doc_id": "first", "workflow_id": "first", "instance": "a", "text": "keep"}
+    second = {"_id": hashlib.md5(b"second").hexdigest(), "doc_id": "second", "workflow_id": "second", "instance": "b", "text": "remove"}
+    qd.qdrant.add_documents(qd.collection, [first, second])
+    qd.client.set_payload(qd.collection, payload={"record_id": first["_id"]}, points=[record_id_to_point_id(second["_id"])])
+    result = qd.qdrant.delete_document("second", qd.collection, workflow_id="second")
+    assert not result.get("error"), result
+    assert len(qd.client.retrieve(qd.collection, ids=[record_id_to_point_id(first["_id"])])) == 1
+    assert qd.client.retrieve(qd.collection, ids=[record_id_to_point_id(second["_id"])]) == []
+
+
+def test_exact_qdrant_purge_enforces_tenant_and_keeps_legacy_ambiguity_guard(qd):
+    rows = [{"_id": hashlib.md5(tenant.encode()).hexdigest(), "doc_id": "same", "workflow_id": "same-workflow", "instance": tenant, "chunk_num": 1, "text": tenant} for tenant in ["a", "b"]]
+    qd.qdrant.add_documents(qd.collection, rows)
+    assert qd.qdrant.delete_chunk("same", 1, qd.collection, workflow_id="same-workflow", instance="a")["deleted"]
+    assert not qd.qdrant.delete_document("same", qd.collection, workflow_id="same-workflow", instance="a").get("error")
+    assert qd.qdrant.delete_document("same", qd.collection, workflow_id="absent").get("error")
+    assert qd.qdrant.delete_document("same", qd.collection, instance="b").get("error")
+    assert qd.qdrant.delete_document("same", qd.collection, workflow_id="same-workflow", instance="").get("error")
+    assert qd.client.count(qd.collection).count == 1
+    assert qd.qdrant.get_document(qd.collection, rows[1]["_id"])["text"] == "b"
+
+
+def test_outage_after_partial_write_remains_cleanup_required_until_real_recovery(qd, monkeypatch):
+    wf = upload(qd, [{"chunk_number": n, "text": str(n)} for n in range(1, 23)]).json()["workflow_id"]
+    with monkeypatch.context() as patch:
+        write = qd.client.upsert
+        def disconnected(*args, **kwargs):
+            write(*args, **kwargs)
+            patch.setattr(qd.client, "get_collections", lambda: (_ for _ in ()).throw(RuntimeError("backend unavailable")))
+            raise RuntimeError("connection lost after accepted write")
+        patch.setattr(qd.client, "upsert", disconnected)
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            publish(qd, wf)
+    assert import_state.publication(wf)["status"] == "cleanup_failed"
+    assert import_state.publication(wf)["cleanup_required"]
+    assert not qd.db.get_document(wf)["query_enabled"]
+    assert qd.client.count(qd.collection).count > 0
+    assert qd.api.post(f"/documents/{wf}/retry-import").status_code == 202
+    assert publish(qd, wf)["records_ingested"] == 22
+    assert qd.client.count(qd.collection).count == 22
+    assert not import_state.publication(wf)["cleanup_required"]
+
+
+def test_corrupted_ownership_cannot_be_reported_as_confirmed_cleanup(qd, monkeypatch):
+    wf = upload(qd).json()["workflow_id"]
+    with monkeypatch.context() as patch:
+        read = QdrantStore.get_documents
+        def corrupt(self, index, ids):
+            from pipeline.vector_store_qdrant import record_id_to_point_id
+            qd.client.set_payload(index, payload={"instance": "corrupt"}, points=[record_id_to_point_id(rid) for rid in ids])
+            return read(self, index, ids)
+        patch.setattr(QdrantStore, "get_documents", corrupt)
+        with pytest.raises(RuntimeError, match="metadata"):
+            publish(qd, wf)
+    pub = import_state.publication(wf)
+    assert pub["status"] == "cleanup_failed" and pub["cleanup_required"]
+    assert not qd.db.get_document(wf)["query_enabled"]
+    assert qd.client.count(qd.collection).count == 1
+    assert qd.api.post(f"/documents/{wf}/retry-import").status_code == 202
+    assert publish(qd, wf)["verified"]
+    assert records(qd, wf)[0]["instance"] == "a"

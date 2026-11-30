@@ -1,6 +1,5 @@
 """DEV-only prepared-import publication, verification and deterministic retries."""
 
-import asyncio
 from datetime import datetime, timezone
 import json
 import os
@@ -53,7 +52,7 @@ def check_index(target, records=None):
         required |= {field for record in records for field in record if field != "_id"}
     if required - set(report.field_names):
         raise ValueError("DEV import index cannot preserve the prepared chunk metadata")
-    return store, report
+    return store
 
 
 def _same_value(actual, expected):
@@ -119,10 +118,10 @@ def publish(workflow_id, document_id, filename, physical, attempt, heartbeat=Non
             records = [{key: value for key, value in record.items() if value is not None} for record in records]
             if not records:
                 raise ValueError("Import needs at least one non-excluded chunk")
-            store, _ = check_index(pub, records)
+            store = check_index(pub, records)
             import_state.mark(workflow_id, attempt, "indexing", cleanup_required=True)
             touched = True
-            purged = store.delete_document(document_id, physical, workflow_id=workflow_id)
+            purged = store.delete_document(document_id, physical, workflow_id=workflow_id, instance=doc["instance"])
             if purged.get("error"):
                 raise ValueError(purged["error"])
             def batch_done(errors, response):
@@ -153,9 +152,16 @@ def publish(workflow_id, document_id, filename, physical, attempt, heartbeat=Non
             cleanup_error = None
             if touched and store is not None:
                 try:
-                    removed = store.delete_document(document_id, physical, workflow_id=workflow_id)
+                    removed = store.delete_document(document_id, physical, workflow_id=workflow_id, instance=doc["instance"])
                     if removed.get("error"):
                         raise ValueError(removed["error"])
+                    if removed.get("reason") != "index_missing":
+                        # Damaged ownership payloads can evade even an exact
+                        # scope filter. Never claim those known point IDs gone.
+                        for offset in range(0, len(records), 100):
+                            ids = [record["_id"] for record in records[offset:offset + 100]]
+                            if store.get_documents(physical, ids):
+                                raise ValueError("Imported record IDs still exist after cleanup")
                 except Exception as cleanup:
                     cleanup_error = str(cleanup)
             uncertain = bool(cleanup_error or (pub["cleanup_required"] and not touched))

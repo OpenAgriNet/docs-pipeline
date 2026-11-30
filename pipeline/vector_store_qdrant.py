@@ -976,6 +976,7 @@ class QdrantStore:
         chunk_num: int,
         index: str,
         workflow_id: Optional[str] = None,
+        *, instance: str | None = None,
     ) -> dict:
         try:
             if not self.index_exists(index):
@@ -987,6 +988,7 @@ class QdrantStore:
                 extra_chunk_num=chunk_num,
                 check_ambiguity=True,
                 limit=10,
+                instance=instance,
             )
             if not point_ids:
                 return {"deleted": False, "reason": "not_found"}
@@ -1003,15 +1005,16 @@ class QdrantStore:
             return {"deleted": False, "error": str(error)}
 
     def delete_document(
-        self, document_id: str, index: str, workflow_id: Optional[str] = None
+        self, document_id: str, index: str, workflow_id: Optional[str] = None,
+        *, instance: str | None = None,
     ) -> dict:
         from qdrant_client.http import models as rest
 
         try:
             if not self.index_exists(index):
                 return {"deleted": 0, "doc_id": document_id, "reason": "index_missing"}
-            deleted: list[str] = []
-            seen: set[str] = set()
+            deleted: list[str | int] = []
+            seen: set[str | int] = set()
             first = True
             while True:
                 ids = self._purge_point_ids(
@@ -1020,6 +1023,7 @@ class QdrantStore:
                     workflow_id,
                     check_ambiguity=first,
                     limit=1000,
+                    instance=instance,
                 )
                 first = False
                 fresh = [i for i in ids if i not in seen]
@@ -1048,13 +1052,16 @@ class QdrantStore:
         document_id: str,
         workflow_id: Optional[str],
         *,
+        instance: str | None = None,
         extra_chunk_num: int | None = None,
         check_ambiguity: bool = True,
         limit: int = 1000,
-    ) -> list[str]:
+    ) -> list[str | int]:
         from qdrant_client.http import models as rest
 
         doc_id = get_marqo_doc_id(document_id)
+        if instance is not None and (not instance or not workflow_id):
+            raise ValueError("Exact purge requires both instance and workflow_id")
 
         def _scroll(scope_workflow: str | None) -> list[Any]:
             must = [
@@ -1066,6 +1073,8 @@ class QdrantStore:
                         key="workflow_id", match=rest.MatchValue(value=scope_workflow)
                     )
                 )
+            if instance is not None:
+                must.append(rest.FieldCondition(key="instance", match=rest.MatchValue(value=instance)))
             if extra_chunk_num is not None:
                 must.append(
                     rest.FieldCondition(
@@ -1076,7 +1085,7 @@ class QdrantStore:
                 collection_name=index,
                 scroll_filter=rest.Filter(must=must),
                 limit=limit,
-                with_payload=["record_id", "doc_id", "workflow_id"],
+                with_payload=False,
                 with_vectors=False,
             )
             return list(points or [])
@@ -1084,8 +1093,8 @@ class QdrantStore:
         # Prefer scoped purge when workflow_id is known (same #73 rules as Marqo).
         if workflow_id:
             scoped = _scroll(workflow_id)
-            if scoped or not check_ambiguity:
-                return [_point_record_or_id(point) for point in scoped]
+            if scoped or instance is not None or not check_ambiguity:
+                return [point.id for point in scoped]
             strays = _scroll(None)
             if not strays:
                 return []
@@ -1095,15 +1104,7 @@ class QdrantStore:
                 f"{len(strays)} record(s) share doc_id {doc_id} but none belong to "
                 f"workflow {workflow_id}; refusing to purge."
             )
-        return [_point_record_or_id(point) for point in _scroll(None)]
-
-
-def _point_record_or_id(point) -> str:
-    payload = point.payload or {}
-    record_id = payload.get("record_id")
-    if record_id:
-        return record_id_to_point_id(str(record_id))
-    return str(point.id)
+        return [point.id for point in _scroll(None)]
 
 
 def _looks_like_md5(value: str) -> bool:
