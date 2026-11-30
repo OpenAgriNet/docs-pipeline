@@ -58,6 +58,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
+from .search_query import Filter, Junction, Match, SearchQuery
 
 DEFAULT_MARQO_URL = "http://localhost:8882"
 
@@ -311,6 +312,55 @@ def merge_filter_strings(*parts: str | None) -> str | None:
     if not clauses:
         return None
     return " AND ".join(clauses)
+
+
+def render_marqo_filter(filters: Filter | None) -> str | None:
+    """Render typed conditions only at the Marqo compatibility boundary."""
+    if filters is None:
+        return None
+    if isinstance(filters, Match):
+        if filters.field == "domain_tags":
+            return field_filter(filters.field, f"|{filters.value}|")
+        if isinstance(filters.value, bool):
+            return term_filter(filters.field, str(filters.value).lower())
+        if isinstance(filters.value, int):
+            return term_filter(filters.field, filters.value)
+        if filters.field in {"doc_id", "workflow_id"} and re.fullmatch(r"[\w-]+", filters.value):
+            return term_filter(filters.field, filters.value)
+        return field_filter(filters.field, filters.value)
+    if isinstance(filters, Junction) and filters.operator in {"all", "any"} and filters.clauses:
+        rendered = [render_marqo_filter(clause) for clause in filters.clauses]
+        if filters.operator == "any":
+            return "(" + " OR ".join(rendered) + ")"
+        return " AND ".join(rendered)
+    raise VectorStoreError("Unsupported filter expression")
+
+
+def marqo_search_request(query: SearchQuery) -> dict:
+    if not isinstance(query, SearchQuery):
+        raise VectorStoreError("search requires a SearchQuery")
+    request = {"q": query.text, "limit": query.limit, "offset": query.offset}
+    filters = render_marqo_filter(query.filters)
+    if filters:
+        request["filter_string"] = filters
+    if query.mode is not None:
+        mode = query.mode.lower()
+        request["search_method"] = mode
+        if mode == "hybrid":
+            request["hybrid_parameters"] = {
+                "alpha": query.alpha, "rankingMethod": query.ranking_method, "rrfK": query.rrf_k,
+                "searchableAttributesLexical": ["text", "description"],
+                "searchableAttributesTensor": ["text_for_embedding"],
+            }
+        else:
+            request["searchable_attributes"] = ["text_for_embedding"] if mode == "tensor" else ["text", "description"]
+    if query.ef_search is not None:
+        request["ef_search"] = query.ef_search
+    if query.attributes is not None:
+        request["attributes_to_retrieve"] = list(query.attributes)
+    if query.show_highlights is not None:
+        request["show_highlights"] = query.show_highlights
+    return request
 
 
 # -- domain tags -------------------------------------------------------------
@@ -658,12 +708,12 @@ def purge_document(
 def search_all_hits(
     store,
     index_name: str,
-    filter_string: str,
+    filters: Filter | None,
     attributes_to_retrieve: list[str],
     *,
     page_size: int = _MARQO_SEARCH_PAGE,
 ) -> list[dict]:
-    """Return every hit matching ``filter_string``, paging until empty.
+    """Return every hit matching typed ``filters``, paging until empty.
 
     A single ``limit=1000`` search silently dropped the tail of large documents
     on GET status. Offset paging is used here (status cannot delete-to-advance
@@ -682,11 +732,8 @@ def search_all_hits(
             )
         result = store.search(
             index_name,
-            q="",
-            filter_string=filter_string,
-            limit=page_size,
-            offset=offset,
-            attributes_to_retrieve=attributes_to_retrieve,
+            SearchQuery(filters=filters, limit=page_size, offset=offset,
+                        attributes=tuple(attributes_to_retrieve)),
         )
         page = result.get("hits") or []
         if not page:
@@ -793,7 +840,7 @@ class VectorStore(Protocol):
         """Endpoint the store talks to (reported by admin routes)."""
         ...
 
-    def search(self, index: str, **request: Any) -> dict:
+    def search(self, index: str, query: SearchQuery) -> dict:
         """Run a search. Raises :class:`VectorStoreError` on failure."""
         ...
 
@@ -903,9 +950,9 @@ class MarqoStore:
 
     # -- reads ---------------------------------------------------------------
 
-    def search(self, index: str, **request: Any) -> dict:
+    def search(self, index: str, query: SearchQuery) -> dict:
         try:
-            return self._index(index).search(**request)
+            return self._index(index).search(**marqo_search_request(query))
         except Exception as error:
             raise VectorStoreError(str(error)) from error
 

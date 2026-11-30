@@ -15,12 +15,12 @@ from collections import Counter
 from typing import Any, Optional
 
 from .. import db
+from ..search_query import Filter, Match, SearchQuery, all_of, domain_tags_filter
 from ..vector_store import (
     VectorStore,
     VectorStoreError,
-    build_domain_tags_filter,
     get_vector_store,
-    merge_filter_strings,
+    render_marqo_filter,
 )
 
 _TOKEN_RE = re.compile(r"[\w\-]+", re.UNICODE)
@@ -255,7 +255,7 @@ def run_search(
     query: str,
     settings: dict,
     payload: dict,
-    instance_filter: Optional[str] = None,
+    instance_filter: Filter | None = None,
     store: Optional[VectorStore] = None,
 ) -> dict[str, Any]:
     """Execute Marqo search + rerank for an already-authorized physical index."""
@@ -298,29 +298,8 @@ def run_search(
 
     store = store or get_vector_store()
 
-    request: dict[str, Any] = {
-        "q": effective_query,
-        "limit": candidate_cap,
-        "search_method": search_mode.lower(),
-        "ef_search": ef_search,
-    }
-    if exclude_reference:
-        request["filter_string"] = "is_reference:false"
-    if search_mode == "HYBRID":
-        request["hybrid_parameters"] = {
-            "alpha": alpha,
-            "rankingMethod": ranking_method,
-            "rrfK": hybrid_rrf_k,
-            "searchableAttributesLexical": ["text", "description"],
-            "searchableAttributesTensor": ["text_for_embedding"],
-        }
-    elif search_mode == "TENSOR":
-        request["searchable_attributes"] = ["text_for_embedding"]
-    else:
-        request["searchable_attributes"] = ["text", "description"]
-
-    reference_filter = "is_reference:false" if exclude_reference else None
-    tag_filter = build_domain_tags_filter(domain_tag_filters)
+    reference_filter = Match("is_reference", False) if exclude_reference else None
+    tag_filter = domain_tags_filter(domain_tag_filters)
     if tag_filter:
         try:
             field_names = store.field_names(index_name)
@@ -334,12 +313,13 @@ def run_search(
                 "Use an index created with the passage schema that includes 'domain_tags' "
                 "(for example: documents-index-tags)."
             )
-    filter_string = merge_filter_strings(reference_filter, tag_filter, instance_filter)
-    if filter_string:
-        request["filter_string"] = filter_string
+    filters = all_of(reference_filter, tag_filter, instance_filter)
+    request = SearchQuery(text=effective_query, filters=filters, limit=candidate_cap,
+        mode=search_mode.lower(), ef_search=ef_search, alpha=alpha,
+        ranking_method=ranking_method, rrf_k=hybrid_rrf_k)
 
     try:
-        result = store.search(index_name, **request)
+        result = store.search(index_name, request)
     except VectorStoreError as error:
         raise SearchServiceError(f"Marqo search failed: {error}") from error
     hits = result.get("hits", [])
@@ -388,7 +368,8 @@ def run_search(
             "query_expansion_applied": expanded_query != query,
             "rerank_mode": rerank_mode,
             "domain_tags": list(domain_tag_filters) if domain_tag_filters else [],
-            "filter_string": filter_string,
+            # Legacy diagnostic field only; requests carry typed filters.
+            "filter_string": render_marqo_filter(filters),
         },
         "candidate_count": len(hits),
         "final_count": len(final_hits),
