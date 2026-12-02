@@ -1,9 +1,10 @@
 import React from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
 import { API_BASE } from '../config'
+import { PDF_OPTIONS } from '../lib/pdfOptions'
 import { appendAccessToken } from '../auth/keycloak'
 
-pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`
+pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
 
 export default function SourcePdfPreview({ workflowId, currentPage }) {
   if (!workflowId) return null
@@ -15,6 +16,7 @@ export default function SourcePdfPreview({ workflowId, currentPage }) {
     <div className="flex-1 min-h-0 overflow-auto bg-white flex justify-center p-2">
       <Document
         file={pdfUrl}
+        options={PDF_OPTIONS}
         loading={<p className="p-4 text-xs text-muted-foreground">Loading PDF…</p>}
         error={
           <p className="p-4 text-xs text-destructive text-center">

@@ -1,7 +1,12 @@
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, normalizePath } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import path from 'path'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { viteStaticCopy } from 'vite-plugin-static-copy'
+
+const require = createRequire(import.meta.url)
+const pdfjsRoot = path.dirname(require.resolve('pdfjs-dist/package.json'))
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -9,7 +14,16 @@ export default defineConfig(({ mode }) => {
   const marqoProxyTarget = env.VITE_MARQO_PROXY_TARGET || 'http://marqo:8882'
 
   return {
-    plugins: [tailwindcss(), react()],
+    plugins: [
+      tailwindcss(),
+      react(),
+      viteStaticCopy({
+        targets: ['cmaps', 'standard_fonts', 'wasm'].map(directory => ({
+          src: normalizePath(path.join(pdfjsRoot, directory)),
+          dest: 'pdfjs',
+        })),
+      }),
+    ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
