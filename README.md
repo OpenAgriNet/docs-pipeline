@@ -479,7 +479,9 @@ Secrets (the admin client secret, the admin password, and issued tokens) are nev
 
 ## Operator UI
 
-The UI is an operations console, not just an upload form.
+The UI is an operations console, not just an upload form. Local development uses
+Node.js 22.13 or newer. Install its locked dependencies with `cd ui && npm ci`;
+the UI container uses Node.js 22 and the same lockfile.
 
 Current views include:
 

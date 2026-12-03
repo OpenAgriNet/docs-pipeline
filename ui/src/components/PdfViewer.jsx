@@ -2,12 +2,13 @@ import React, { useState } from 'react'
 import { ChevronLeft, ChevronRight, Minus, Plus } from 'lucide-react'
 import { Document, Page, pdfjs } from 'react-pdf'
 import { API_BASE } from '../config'
+import { PDF_OPTIONS } from '../lib/pdfOptions'
 import { appendAccessToken } from '../auth/keycloak'
 import { NoticeCard } from './NoticeCard'
 import { Button } from './ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card'
 
-pdfjs.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`
+pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
 
 export default function PdfViewer({ workflowId, currentPage, onPageChange, numPages, setNumPages }) {
   const [scale, setScale] = useState(1.0)
@@ -54,6 +55,7 @@ export default function PdfViewer({ workflowId, currentPage, onPageChange, numPa
         <div className="flex justify-center">
           <Document
             file={pdfUrl}
+            options={PDF_OPTIONS}
             onLoadSuccess={onDocumentLoadSuccess}
             loading={
               <div className="w-full max-w-md py-12">
