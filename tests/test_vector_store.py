@@ -290,3 +290,33 @@ def test_add_documents_batches_and_unwraps_marqos_partial_failure_shape(fake_mar
     assert hooked == [[], [{"_id": "c", "status": 400, "error": "bad field", "message": None, "code": "x"}]]
     assert result.batches == 2
     assert [e["_id"] for e in result.errors] == ["c"]
+
+
+@pytest.mark.parametrize("operation", ["document", "chunk"])
+def test_exact_prepared_purge_keeps_other_tenant_and_legacy_guard(fake_marqo, operation):
+    records = [{"_id": "other", "doc_id": "same", "workflow_id": "same-workflow", "instance": "b", "chunk_num": 1},
+               {"_id": "own", "doc_id": "same", "workflow_id": "same-workflow", "instance": "a", "chunk_num": 1}]
+    index = fake_marqo.add_index(INDEX, records)
+    store = MarqoStore()
+    def purge(**scope):
+        if operation == "chunk":
+            return store.delete_chunk("same", 1, INDEX, workflow_id="same-workflow", **scope)
+        return store.delete_document("same", INDEX, workflow_id="same-workflow", **scope)
+    assert purge(instance="a")["deleted"]
+    assert [record["_id"] for record in index.records] == ["other"]
+    assert not purge(instance="a").get("error")
+    assert store.delete_document("same", INDEX, workflow_id="absent").get("error")
+    assert store.delete_document("same", INDEX, instance="a").get("error")
+    assert store.delete_document("same", INDEX, workflow_id="same-workflow", instance="").get("error")
+    assert [record["_id"] for record in index.records] == ["other"]
+
+
+def test_marqo_batch_reads_omit_only_confirmed_missing_records(fake_marqo):
+    index = fake_marqo.add_index(INDEX, [{"_id": "present", "text": "kept"}])
+    store = MarqoStore()
+    assert store.get_documents(INDEX, []) == []
+    assert [row["_id"] for row in store.get_documents(INDEX, ["missing", "present"])] == ["present"]
+    assert store.get_documents(INDEX, ["missing"]) == []
+    index.fail("get_documents", RuntimeError("offline"))
+    with pytest.raises(VectorStoreError, match="offline"):
+        store.get_documents(INDEX, ["missing"])

@@ -10,7 +10,7 @@
 | 4 | [#186](https://github.com/OpenAgriNet/docs-pipeline/issues/186) | DEV-only import API, ingestion/job orchestration and verification; depends on 3 |
 | 5 | [#187](https://github.com/OpenAgriNet/docs-pipeline/issues/187) | Upload form, progress and optional PDF navigation; depends on 4 |
 
-Imports are planned to finish as `completed` in an explicitly configured DEV
+Imports finish as `completed` after verification in an explicitly configured DEV
 destination. Production approval is separate work; main does not currently have
 an `approval_for_prod` stage. This feature does not choose or deploy a backend.
 
@@ -38,7 +38,7 @@ JSON is the canonical, exact transfer format: an array of objects with unmodifie
 Unicode text, JSON types and null/empty-string distinctions. `text` is the
 authoritative editable content; `domain_tags` is the authoritative editable tag
 list. `original_text`, `edited_text` and `domain_tag_metadata` preserve history.
-They must not overwrite edits to those authoritative fields in a future import.
+They must not overwrite edits to those authoritative fields on import.
 Existing `*_json` provenance fields remain their original JSON strings.
 
 | Fields | Meaning |
@@ -52,7 +52,7 @@ Existing `*_json` provenance fields remain their original JSON strings.
 | `domain_tag_metadata` | Tag objects including dimension, value, source and timestamps |
 | `is_reviewed`, `reviewer_notes`, `chunk_version` | Review/version provenance |
 | `chunking_provider`, `chunking_model`, `chunking_config_json`, `chunking_run_id` | Chunk-generation provenance |
-| `source_workflow_id`, `source_document_id`, `source_filename`, `source_instance` | Source ownership/provenance, never authority for a future import |
+| `source_workflow_id`, `source_document_id`, `source_filename`, `source_instance` | Source ownership/provenance, never authority for import |
 | `source_display_name`, `source_stage` | Saved display name and processing stage, including work still in progress |
 | `source_query_enabled`, `source_is_disabled` | Document search/deletion context; distinct from chunk exclusion |
 | `exported_at` | One UTC ISO timestamp for the entire download |
@@ -127,7 +127,7 @@ automatic approval or instructions to enable a new document for search.
 `pipeline.services.chunk_import.create_prepared_import` accepts one new logical
 `document_id`, a JSON/CSV filename and bytes, the acting user/tenant, and an
 optional PDF with its filename. It requires upload permission in the target
-tenant. There is no HTTP import route yet.
+tenant. The API below calls this service before reserving publication work.
 
 Minimal JSON (gaps in numbering are kept):
 
@@ -161,8 +161,8 @@ instead of applying the shared fallback taxonomy.
 
 Server-owned `ImportLimits` defaults: 25 MiB transfer, 10,000 chunks, 256 KiB UTF-8
 text per chunk, 64 tags per chunk, and a 100 MiB/10,000-page PDF. Empty, malformed
-or encrypted PDFs are rejected. The future route must enforce byte limits while
-reading uploads too; this internal service receives bytes already in memory.
+or encrypted PDFs are rejected. The API below enforces request/file byte limits;
+this internal service receives bytes already in memory.
 
 The exact input file is saved as a tenant-scoped `original_upload` artifact for
 source IDs, text history and other provenance. An attached PDF is stored as
@@ -178,15 +178,12 @@ PDF attached or stale page rows present. Their JSON/CSV is input for ingestion,
 not a raw source to process again. Existing retry routes reject these operations
 before changes or workflow starts, and the UI action list hides them. Pipeline
 approval signals are also rejected: there is no `DocumentPipelineWorkflow`
-waiting on these IDs. The import-specific DEV publication/retry flow remains in
-slice 4. Generic single/bulk reingestion and search enablement are blocked for stored
-prepared records until the dedicated publication slice is present, including
-bulk dry runs. This prevents bypassing its destination/verification policy or
-clearing the imported exclusion choices. Document list/detail responses both
-report the persisted search, disabled and demo flags.
-Payload preparation preserves the exact curated text and explicit reference
-flags (both true and false); regular OCR/chunking records retain their existing
-cleanup and inference.
+waiting on these IDs. The API below uses a separate tracked DEV publication/retry
+flow; ordinary reingestion cannot bypass it. Stored records without a pinned
+publication remain blocked, including bulk dry runs. Search enablement requires
+verified publication. Document list/detail responses report persisted search,
+disabled and demo flags. Payload preparation preserves exact curated text and
+explicit reference flags; regular OCR/chunking retains its cleanup and inference.
 
 Known identity conflicts are rejected before upload; a second check inside
 `BEGIN IMMEDIATE` also protects concurrent imports across processes. Existing
@@ -202,14 +199,104 @@ attempted keys are deleted, including a possibly completed upload that timed out
 between upload and SQL commit can still leave an unreferenced object; this is
 compensation, not a distributed transaction or a crash-recovery system.
 
-## Remaining endpoint/workflow requirements (slices 4–5)
+## DEV import API and publication (slice 4)
 
-Reuse the ingestion-only workflow, without OCR, translation, chunking or retagging.
-Resolve the allowed DEV destination server-side, fail closed when not configured,
-preserve explicit reference/tag metadata and verify expected non-excluded records.
-Test workflow-start and partial-write failures, retry and cleanup. Whole-file
-validation does not imply a distributed transaction or atomic search visibility:
-that publication requirement must be handled explicitly before exposing imports.
+Imports are disabled by default. Set the same server-owned configuration on API
+and workers, using an existing tenant-owned logical index with the passage schema:
 
-No existing collection, production routing or live deployment changes are part of
-these slices. Validate indexing in an isolated collection.
+```dotenv
+CHUNK_IMPORT_DEPLOYMENT=dev
+CHUNK_IMPORT_DEV_TARGETS={"amul":"import_dev"}
+```
+
+The mapping is the operator's explicit DEV destination selection. The code does
+not infer deployment purpose from an index name or discover its external users;
+never map it to an index serving production. There is no tenant-default fallback,
+automatic index creation, or caller-selected physical destination. A default
+index can be used when explicitly mapped. The logical name, resolved physical
+collection, backend kind and URL are pinned durably; registry/config/endpoint drift fails
+closed rather than redirecting a retry.
+
+On Qdrant, `QDRANT_INDEX_MAP` / the normal backend resolver translates the
+registry's legacy `marqo_index` name before it is pinned. API and worker need the
+same `VECTOR_STORE_BACKEND=qdrant`, Qdrant mapping and embedding configuration.
+The H100 configuration contract is recorded in
+[`h100-qdrant-pipeline.md`](h100-qdrant-pipeline.md). Do not copy live credentials
+or point a local test at that collection. Older Marqo import receipts remain
+pinned to Marqo and are rejected after a backend switch.
+
+`POST /documents/import-chunks` requires upload permission in the selected tenant.
+Multipart fields: `chunks` (JSON/CSV), optional `source_pdf`, `instance`,
+`document_id` and `filename` (the document's display/citation filename). The
+transfer artifact keeps its uploaded filename separately. An attached PDF's name
+and page bounds are validated independently. An ASGI body cap runs before
+multipart spooling (also for chunked requests); individual file limits are then
+enforced while reading each upload, before the whole-file validator runs.
+
+The response is HTTP 202 with `workflow_id`, `job_id`, `import_status`, `stage`
+and `status_url`. `GET /documents/{workflow_id}/import-status` uses the normal
+tenant search permission. It reports verification time, errors and the logical
+destination; it does not treat a Temporal outage as a failed execution.
+Duplicate creates return HTTP 409 and, for a matching prepared document, its
+receipt. Only an exact same-file duplicate is offered a retry URL; uploads never
+replace existing documents or chunks.
+
+After storage, a job/attempt reservation is committed atomically before shared
+job orchestration starts `ReingestionWorkflow`. The new optional workflow input
+preserves old call shapes/history. Prepared imports run only ingestion: no OCR,
+translation, chunking, retagging or pipeline approval signals. They finish as
+`completed` only after all expected non-excluded IDs and their indexed metadata
+have been read back. Booleans/text are compared strictly; backend omission of
+optional empty strings and equivalent integer/float numeric representations are
+allowed. Exact source bytes and metadata remain in SQL/artifacts.
+
+Publication states are `prepared` → `queued` → `indexing` → `verified`, with
+`start_unknown`, `failed` and `cleanup_failed` recovery states. Query enablement
+stays false until verification succeeds. API mutations are blocked while an
+attempt is in progress; a source fingerprint is checked again before committing
+success. Per-document POSIX locks on the shared SQLite volume serialize publication,
+retry reservation and upload recovery without holding a SQLite writer lock during
+network calls.
+API and workers must run matching feature code with the same DB volume and target
+configuration before enabling the endpoint. Do not enable only the API while old
+workers still consume the same queue.
+
+`POST /documents/{workflow_id}/retry-import` requires tenant upload permission and
+reuses saved chunks/artifacts. It never asks for the file again or changes the
+pinned target. An unconfirmed start restarts the same deterministic Temporal ID;
+a known running execution is not duplicated. Terminal failures get a new tracked
+attempt. Explicit retries also repair previously verified data removed externally.
+Turning queries off or disabling a prepared document preserves its curated chunk
+exclusions. After restore/query-off, retry the import to republish and verify;
+the generic query-enable toggle cannot mark a purged import searchable. Available
+actions expose the retry path, and both retry/reingest routes return HTTP 503
+without changing a verified receipt when Temporal cannot be reached.
+Generic reingestion of prepared documents delegates to the same pinned path;
+untracked prepared records cannot bypass it. Each prepared activity has one
+execution attempt; failures are explicit and retried through this endpoint.
+
+On indexing/readback failure, cleanup matches document ID, generated workflow and
+owning tenant exactly. Other tenants can publish the same logical document ID into
+the shared collection. This stricter mode never falls back to a document-ID-only
+purge; existing legacy ambiguity guards remain unchanged. Qdrant deletes the actual
+matched point IDs rather than trusting a payload's `record_id`. After failure,
+exact expected IDs are checked for absence as well: damaged ownership metadata
+must not hide remaining records behind a successful filter purge. Failed or
+unconfirmable cleanup stays `cleanup_failed`; batch counts never prove success.
+A crashed worker is reconciled against its execution before retry. A crashed
+pre-document upload has a durable object-key journal: reposting after a five-minute
+grace period can remove only those abandoned keys, subject to actor/admin checks
+and the document lock. Committed documents' objects are never reclaimed this way.
+
+**Visibility boundary:** a shared DEV backend can expose in-flight records to
+direct searches before readback finishes. This backend has no atomic multi-record
+publication primitive. SQL/query flags are not a substitute for a backend search
+filter. Use a dedicated test destination when that transient visibility is
+unacceptable. Failed writes are cleaned up or clearly reported as cleanup failures;
+the service does not promise a distributed transaction across the index, SQL,
+object storage and Temporal.
+
+Publication uses the selected vector-store adapter, including Qdrant batch-ID
+readback of every written chunk. This branch builds on Qdrant PR #169; no live
+routing is changed. Slice 5 adds the upload UI and PDF navigation handling.
+Production approval/promotion is separate.

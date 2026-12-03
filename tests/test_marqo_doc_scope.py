@@ -82,7 +82,7 @@ def test_single_chunk_purge_is_scoped_to_one_document(aliased_index):
     assert len(aliased_index.records) == 5, "single-chunk purge deleted another document's chunk"
 
 
-def test_single_chunk_purge_degrades_on_an_index_without_a_workflow_id_field(fake_marqo):
+def test_single_chunk_purge_degrades_on_an_index_without_a_workflow_id_field(fake_marqo, db_connection):
     """D3. A filterable field cannot be added in place, so this shape is permanent."""
     records = _records("only-doc", "wf-live", ["one", "two"])
     for record in records:

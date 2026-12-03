@@ -84,7 +84,9 @@ _PURGE_ATTRIBUTES = ["doc_id"]
 # page size for the search half; the purge loops until the filter is empty, so it
 # is NOT a ceiling on how many records a document may have (#73: the old fixed
 # `limit=1000` silently truncated longer documents).
-_MARQO_PURGE_PAGE = 1000
+# Vespa-backed local versions cap a query at 400 hits. Purging shrinks each
+# page, so smaller pages preserve full deletion without relying on offset caps.
+_MARQO_PURGE_PAGE = 400
 _MARQO_SEARCH_PAGE = 1000
 _MARQO_MAX_RETRIEVABLE_OFFSET = 10000
 
@@ -612,6 +614,8 @@ def purge_ids(
     extra_filter: str = "",
     limit: int = _MARQO_PURGE_PAGE,
     check_ambiguity: bool = True,
+    *,
+    instance: str | None = None,
 ) -> list[str]:
     """Record ids to purge for exactly one document. Never widens past it.
 
@@ -644,6 +648,17 @@ def purge_ids(
         )
         return results.get("hits") or []
 
+    if instance is not None:
+        # Prepared imports always stamp both ownership fields. An exact miss is
+        # safe; legacy records in the same collection belong to another owner.
+        if not instance or not workflow_id:
+            raise ValueError("Exact purge requires both instance and workflow_id")
+        scope = render_marqo_filter(Junction("all", (
+            Match("doc_id", get_marqo_doc_id(document_id)),
+            Match("workflow_id", workflow_id), Match("instance", instance),
+        )))
+        return [hit["_id"] for hit in _search(scope)]
+
     if workflow_id and index_has_workflow_id_field(index):
         hits = _search(marqo_doc_scope_filter(document_id, workflow_id))
         if hits or not check_ambiguity:
@@ -668,6 +683,8 @@ def purge_document(
     index,
     document_id: str,
     workflow_id: Optional[str],
+    *,
+    instance: str | None = None,
 ) -> list[str]:
     """Delete every record of one document, paging until the filter is empty.
 
@@ -684,7 +701,7 @@ def purge_document(
     seen: set[str] = set()
     first = True
     while True:
-        ids = purge_ids(index, document_id, workflow_id, check_ambiguity=first)
+        ids = purge_ids(index, document_id, workflow_id, check_ambiguity=first, instance=instance)
         first = False
         fresh = [i for i in ids if i not in seen]
         if not fresh:
@@ -850,6 +867,10 @@ class VectorStore(Protocol):
         """Fetch one indexed record by its backend id."""
         ...
 
+    def get_documents(self, index: str, doc_ids: Sequence[str]) -> list[dict]:
+        """Read exact IDs without search offsets; omit confirmed missing records."""
+        ...
+
     def get_settings(self, index: str) -> dict:
         """Live index settings."""
         ...
@@ -898,9 +919,10 @@ class VectorStore(Protocol):
         ...
 
     def delete_document(
-        self, document_id: str, index: str, workflow_id: Optional[str] = None
+        self, document_id: str, index: str, workflow_id: Optional[str] = None,
+        *, instance: str | None = None,
     ) -> dict:
-        """Purge every record of one document. Never raises."""
+        """Purge one document; optional instance requires exact stamped ownership. Never raises."""
         ...
 
     def delete_chunk(
@@ -909,6 +931,7 @@ class VectorStore(Protocol):
         chunk_num: int,
         index: str,
         workflow_id: Optional[str] = None,
+        *, instance: str | None = None,
     ) -> dict:
         """Purge a single chunk. Never raises."""
         ...
@@ -961,6 +984,19 @@ class MarqoStore:
     def get_document(self, index: str, doc_id: str) -> dict:
         try:
             return self._index(index).get_document(doc_id)
+        except Exception as error:
+            raise VectorStoreError(str(error)) from error
+
+    def get_documents(self, index: str, doc_ids: Sequence[str]) -> list[dict]:
+        if not doc_ids:
+            return []
+        try:
+            records = self._index(index).get_documents(document_ids=list(doc_ids)).get("results")
+            if not isinstance(records, list):
+                raise ValueError("Invalid batch record response")
+            # Match Qdrant's missing-ID contract. Publication still requires the
+            # exact expected set; cleanup needs to distinguish absence from outage.
+            return [record for record in records if record.get("_found") is not False]
         except Exception as error:
             raise VectorStoreError(str(error)) from error
 
@@ -1089,6 +1125,7 @@ class MarqoStore:
         chunk_num: int,
         index: str,
         workflow_id: Optional[str] = None,
+        *, instance: str | None = None,
     ) -> dict:
         """Delete a single chunk from Marqo, scoped to one document's own run.
 
@@ -1111,6 +1148,7 @@ class MarqoStore:
                 # Not 1: the ambiguity probe must be able to see a co-resident
                 # document's record for the same chunk_num.
                 limit=10,
+                instance=instance,
             )
             if not chunk_ids:
                 return {"deleted": False, "reason": "not_found"}
@@ -1128,7 +1166,8 @@ class MarqoStore:
             return {"deleted": False, "error": str(e)}
 
     def delete_document(
-        self, document_id: str, index: str, workflow_id: Optional[str] = None
+        self, document_id: str, index: str, workflow_id: Optional[str] = None,
+        *, instance: str | None = None,
     ) -> dict:
         """Delete all records for a document — and only that document's.
 
@@ -1143,7 +1182,7 @@ class MarqoStore:
             index_handle = self._index(index)
             marqo_doc_id = get_marqo_doc_id(document_id)
 
-            ids_deleted = purge_document(index_handle, document_id, workflow_id)
+            ids_deleted = purge_document(index_handle, document_id, workflow_id, instance=instance)
 
             return {"deleted": len(ids_deleted), "doc_id": marqo_doc_id}
 
