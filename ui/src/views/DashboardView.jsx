@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Badge } from '../components/ui/badge'
 import { Skeleton } from '../components/ui/skeleton'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import { StatCard } from '../components/StatCard'
 import { StageBadge } from '../components/StageBadge'
 import { fetchJson, formatCount, getDocumentListLabel, summarizeQueueReason } from '../lib/pipelineUi'
@@ -36,7 +35,6 @@ export default function DashboardView() {
   const [summary, setSummary] = useState(null)
   const [queue, setQueue] = useState([])
   const [queueTotal, setQueueTotal] = useState(0)
-  const [popStats, setPopStats] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -48,14 +46,11 @@ export default function DashboardView() {
     setLoading(true)
     setError('')
     try {
-      const [summaryData, queueData, popData] = await Promise.all([
+      const [summaryData, queueData] = await Promise.all([
         fetchJson('/documents/summary'),
         fetchJson('/operations/queue?limit=8'),
-        // Admin-only; other roles just don't see the panel.
-        isSuperAdmin ? fetchJson('/advisory/pop-stats?limit=20').catch(() => null) : null,
       ])
       setSummary(summaryData)
-      setPopStats(popData)
       setQueue(queueData.items || [])
       setQueueTotal(queueData.total || 0)
     } catch (loadError) {
@@ -256,41 +251,6 @@ export default function DashboardView() {
           )}
         </div>
       </div>
-
-      {popStats?.items?.length > 0 && (
-        <div className="panel">
-          <div className="panel-header flex items-center justify-between">
-            <h2 className="text-sm font-medium text-foreground">Advisory usage by POP_ID</h2>
-            <Badge variant="secondary" className="text-xs">{formatCount(popStats.total)}</Badge>
-          </div>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>POP_ID</TableHead>
-                <TableHead>Advisory</TableHead>
-                <TableHead>Provider</TableHead>
-                <TableHead className="text-right">Questions</TableHead>
-                <TableHead className="text-right">Times called</TableHead>
-                <TableHead className="text-right">Chunks answered</TableHead>
-                <TableHead>Last called</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {popStats.items.map(row => (
-                <TableRow key={`${row.pop_id}:${row.provider_id}`}>
-                  <TableCell className="font-mono text-xs">{row.pop_id}</TableCell>
-                  <TableCell className="max-w-[240px] truncate">{row.title || '—'}</TableCell>
-                  <TableCell className="max-w-[200px] truncate">{row.provider_id || '—'}</TableCell>
-                  <TableCell className="text-right">{formatCount(row.questions)}</TableCell>
-                  <TableCell className="text-right">{formatCount(row.times_called)}</TableCell>
-                  <TableCell className="text-right">{formatCount(row.chunks_answered)}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{row.last_called_at?.slice(0, 16).replace('T', ' ')}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      )}
     </div>
   )
 }
