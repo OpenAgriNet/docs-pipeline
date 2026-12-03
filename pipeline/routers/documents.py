@@ -758,6 +758,8 @@ async def set_document_query_enabled(
     This does not soft-delete the document (it stays in the list).
     """
     doc = access.require_document_for_user(workflow_id, user, permission=Permission.ADMIN)
+    if body.query_enabled and doc.get("source_type") == "prepared_chunks":
+        raise HTTPException(409, "Publish and verify the prepared import before enabling queries")
     was_enabled = bool(doc["query_enabled"]) if doc.get("query_enabled") is not None else True
     chunks_touched = 0
     marqo_deleted = 0

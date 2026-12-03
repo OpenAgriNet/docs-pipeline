@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import csv
 import io
 import json
+import sys
 from threading import Event
 import time
 from datetime import datetime, timezone
@@ -218,7 +219,7 @@ def test_json_and_csv_preserve_document_context_and_all_chunk_values(exports, db
 
 @pytest.mark.parametrize("text", [
     "=1+1", "+1+1", "-1+1", "@SUM(1,2)", "＝1+1", "＋1+1", "－1+1", "＠SUM(1,2)",
-    "\t=1+1", "\r=1+1", "\n=1+1", "  =1+1", "\u200b=1+1", "\x00=1+1",
+    "\t=1+1", "\r=1+1", "\n=1+1", "  =1+1", "\u200b=1+1",
     "\\=literal", "\\ordinary", "'literal", '"=literal',
     '=1+2";=1+2', '=1+2\'" ;,=1+2', "",
 ])
@@ -371,3 +372,22 @@ async def test_cancellation_during_row_fetch_waits_for_thread_then_closes():
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+
+def test_legacy_nul_text_exports_without_breaking_the_stream(exports, db_connection):
+    text = "\x00=1+1"
+    seed_document(db_connection, "wf-nul", instance="a", chunks=[text])
+    path = "/documents/wf-nul/chunks/export"
+    assert exports.get(path).json()[0]["text"] == text
+    response = exports.get(path + "?format=csv")
+    assert response.status_code == 200
+    assert ('"\\' + text + '"').encode() in response.content
+    reader = csv.DictReader(io.StringIO(response.content.decode("utf-8-sig")))
+    if sys.version_info < (3, 11):
+        # The shipped runtime cannot parse NUL CSV; JSON is the exact path for
+        # legacy rows like these. Prepared import rejects NUL active text.
+        with pytest.raises(csv.Error, match="NUL"):
+            next(reader)
+    else:
+        assert decode_csv_record(next(reader))["text"] == text

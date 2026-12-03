@@ -42,7 +42,7 @@ def load_taxonomy(path: Path | None = None) -> dict:
         return json.load(handle)
 
 
-def load_taxonomy_for_instance(instance: str | None) -> dict:
+def load_taxonomy_for_instance(instance: str | None, *, raise_on_error: bool = False) -> dict:
     """Resolve the taxonomy for a specific tenant.
 
     Returns the tenant's own DB-backed taxonomy when it has been seeded/edited,
@@ -50,6 +50,9 @@ def load_taxonomy_for_instance(instance: str | None) -> dict:
     tenant's taxonomy is seeded from — so the default tenant, and any tenant not
     yet seeded, get identical behaviour to the legacy static file). The ``db``
     import is lazy so the tagging package keeps no static dependency on it.
+
+    Strict import validation sets raise_on_error so a database failure cannot
+    replace a tenant-specific policy with the shared default.
 
     The fallback is gated on the seed marker, not on emptiness: a seeded tenant
     answers with its own rows even when there are none, so tags an admin deleted
@@ -62,7 +65,9 @@ def load_taxonomy_for_instance(instance: str | None) -> dict:
             from .. import db
             tenant_taxonomy = db.get_taxonomy(inst)
             seeded = db.taxonomy_is_seeded(inst)
-        except Exception:  # noqa: BLE001 - never let a read fall over on tagging
+        except Exception:  # noqa: BLE001 - automatic tagging keeps its fallback
+            if raise_on_error:
+                raise
             tenant_taxonomy, seeded = None, False
         if tenant_taxonomy:
             return tenant_taxonomy

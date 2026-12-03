@@ -288,7 +288,8 @@ def prepare_records(
             continue
         raw_text = chunk.get("edited_text") or chunk.get("original_text", "")
         chunk_num = chunk.get("chunk_number", 0)
-        text = clean_text_for_ingestion(raw_text)
+        prepared = chunk.get("chunking_provider") == "prepared_import"
+        text = raw_text if prepared else clean_text_for_ingestion(raw_text)
         record = {
             "_id": get_marqo_record_id(
                 chunk_num,
@@ -317,7 +318,10 @@ def prepare_records(
             "token_count": chunk.get("token_count", 0),
             "page_start": chunk.get("page_start", 1),
             "page_end": chunk.get("page_end", 1),
-            "is_reference": is_reference_section(text),
+            # Imported metadata is an explicit decision. Preserve both True and
+            # False; regular OCR/chunking records keep their existing inference.
+            "is_reference": bool(chunk.get("is_reference"))
+            if prepared else is_reference_section(text),
             "quality_score": float(quality_score)
             if str(quality_score).strip().replace(".", "", 1).isdigit()
             else 0.0,
