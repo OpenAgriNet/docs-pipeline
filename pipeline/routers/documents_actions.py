@@ -49,6 +49,7 @@ async def reingest_document(
     """
     # Get document from SQLite
     doc = access.require_document_for_user(workflow_id, user, permission=Permission.PIPELINE)
+    document_service.require_standard_ingestion(doc)
     if not document_service.reingest_allowed(doc):
         raise HTTPException(
             409,
@@ -126,6 +127,7 @@ async def retry_ocr(
     edits are preserved unless ``discard_edits=true``.
     """
     doc = access.require_document_for_user(workflow_id, user, permission=Permission.PIPELINE)
+    document_service.require_source_processing(doc)
     filepath = doc.get("filepath")
     if not filepath:
         raise HTTPException(400, "Document has no source filepath for OCR retry")
@@ -240,6 +242,7 @@ async def retry_translation(
 ):
     """Retry translation for an existing document and stop at translation review."""
     doc = access.require_document_for_user(workflow_id, user, permission=Permission.PIPELINE)
+    document_service.require_source_processing(doc)
     if not db.get_pages(workflow_id):
         raise HTTPException(400, "No OCR pages found for translation retry")
     temporal_workflow_id = workflow_runtime.run_workflow_id(workflow_id, "retry-translation")
@@ -281,6 +284,7 @@ async def retry_chunking(
 ):
     """Retry chunking for an existing document and stop at chunk review."""
     doc = access.require_document_for_user(workflow_id, user, permission=Permission.PIPELINE)
+    document_service.require_source_processing(doc)
     if not db.get_pages(workflow_id):
         raise HTTPException(400, "No page content found for chunking retry")
     temporal_workflow_id = workflow_runtime.run_workflow_id(workflow_id, "retry-chunking")
@@ -407,6 +411,12 @@ async def bulk_reindex_documents(
             continue
         if doc.get("stage") not in {"completed", "ready_for_ingestion", "chunk_review"} and not doc.get("reindex_required"):
             results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=False, action="reindex", message=f"invalid_stage:{doc.get('stage')}"))
+            continue
+        try:
+            if doc.get("source_type") == "prepared_chunks" and not doc.get("ingested_at"):
+                document_service.require_standard_ingestion(doc)
+        except HTTPException as exc:
+            results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=False, action="reindex", message=exc.detail))
             continue
         if request.dry_run:
             results.append(BulkWorkflowActionResult(workflow_id=workflow_id, ok=True, action="reindex", message="would_execute"))
