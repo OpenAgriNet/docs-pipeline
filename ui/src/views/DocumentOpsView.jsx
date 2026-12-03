@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
@@ -229,6 +229,8 @@ export default function DocumentOpsView() {
   const [forceOcrDiscardEdits, setForceOcrDiscardEdits] = useState(false)
   const [chunkPendingDelete, setChunkPendingDelete] = useState(null)
   const [lifecycleBusy, setLifecycleBusy] = useState(false)
+  const currentWorkflow = useRef(workflowId)
+  currentWorkflow.current = workflowId
 
   useEffect(() => {
     const tab = searchParams.get('tab')
@@ -291,6 +293,7 @@ export default function DocumentOpsView() {
   async function load() {
     try {
       const docData = await fetchJson(`/documents/${workflowId}`)
+      if (currentWorkflow.current !== workflowId) return
       setDoc(docData)
 
       const results = await Promise.allSettled([
@@ -303,6 +306,7 @@ export default function DocumentOpsView() {
         fetchJson(`/documents/${workflowId}/audit?limit=100`),
       ])
 
+      if (currentWorkflow.current !== workflowId) return
       const nextErrors = {}
       const assignResult = (result, setter, key, fallback, normalize) => {
         if (result.status === 'fulfilled') {
@@ -333,11 +337,12 @@ export default function DocumentOpsView() {
       // Recovered from a transient load failure — drop only load-owned banners.
       setStatus(prev => (prev?.source === 'load' ? null : prev))
     } catch (error) {
+      if (currentWorkflow.current !== workflowId) return
       setDoc(null)
       setPanelErrors({})
       setStatus({ text: error.message, tone: 'error', source: 'load' })
     } finally {
-      setLoading(false)
+      if (currentWorkflow.current === workflowId) setLoading(false)
     }
   }
 
@@ -761,7 +766,7 @@ export default function DocumentOpsView() {
                 </>
               )}
               <Badge variant={doc.authoritative ? 'default' : 'secondary'} className="text-[10px]">
-                {doc.authoritative ? 'Authoritative' : 'Legacy'}
+                {doc.source_type === 'prepared_chunks' ? 'Prepared import' : doc.authoritative ? 'Authoritative' : 'Legacy'}
               </Badge>
               {doc.is_disabled && <Badge variant="destructive" className="text-[10px]">Deleted</Badge>}
               {doc.query_enabled === false && !doc.is_disabled && (

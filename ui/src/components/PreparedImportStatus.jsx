@@ -20,6 +20,11 @@ export default function PreparedImportStatus({ doc, onRefresh }) {
   const sending = useRef(false)
   const active = useRef(true)
   const request = useRef(null)
+  const refreshDocument = useRef(onRefresh)
+  refreshDocument.current = onRefresh
+  useEffect(() => {
+    if (receipt && ['verified', 'failed', 'cleanup_failed'].includes(receipt.import_status)) refreshDocument.current()
+  }, [receipt?.import_status, receipt?.job_id, receipt?.query_enabled])
   useEffect(() => {
     active.current = true
     return () => { active.current = false; request.current?.abort() }
