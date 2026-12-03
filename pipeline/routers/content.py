@@ -1,14 +1,18 @@
 """Pages, chunks, tags, exports and provenance."""
 
 import hashlib
+from threading import Lock
+from typing import Literal, Optional
+import anyio
 from fastapi import APIRouter, HTTPException, Path as PathParam, Query, Request
-from typing import Optional
+from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from .. import db, vector_store
 from ..search_query import Match, all_of
 from ..auth.deps import RequireAdmin, RequireReview, RequireSearch
 from ..auth.permissions import Permission
 from ..models import ChunkTagsUpdate, ChunkUpdate, DocumentStage, PageUpdate
-from ..services import access, documents, indexes
+from ..services import access, chunk_transfer, documents, indexes
 
 router = APIRouter()
 
@@ -209,6 +213,76 @@ async def search_chunks_across_documents(
         "include_excluded": include_excluded,
         "stage": stage.value if stage else None,
     }
+
+
+class _ChunkExportResponse(StreamingResponse):
+    def __init__(self, chunks, file_format: str):
+        self._serialized = chunk_transfer.serialize_chunks(chunks, file_format)
+        self._stream_lock = Lock()
+
+        def stream():
+            while True:
+                with self._stream_lock:
+                    chunk = next(self._serialized, None)
+                if chunk is None:
+                    return
+                yield chunk
+
+        super().__init__(
+            stream(),
+            media_type="application/json" if file_format == "json" else "text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="chunks.{file_format}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    def _close(self):
+        # A task can be cancelled while its thread is still fetching a row.
+        with self._stream_lock:
+            self._serialized.close()
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Starlette's sync-to-async iterator does not close its source on
+            # disconnect. Release the SQLite snapshot even on send/cancel errors.
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(self._close)
+
+
+@router.get("/chunks/export")
+def export_filtered_chunks(
+    user: RequireSearch,
+    format: Literal["json", "csv"] = "json",
+    q: str = Query(""),
+    tags: Optional[list[str]] = Query(None),
+    include_excluded: bool = False,
+    stage: Optional[DocumentStage] = None,
+):
+    """Download all matches using the same predicates and scope as chunk search."""
+    return _ChunkExportResponse(db.iter_export_chunks(
+        query=q, tags=tags or [], include_excluded=include_excluded,
+        stage=stage.value if stage else None,
+        instances=access.instance_scope_for_user(user),
+    ), format)
+
+
+# Register this before /chunks/{chunk_num}, which otherwise consumes 'export'.
+@router.get("/documents/{workflow_id}/chunks/export")
+def export_document_chunks(
+    workflow_id: str,
+    user: RequireSearch,
+    format: Literal["json", "csv"] = "json",
+    include_excluded: bool = False,
+):
+    """Download saved chunks with their metadata and source provenance."""
+    access.require_document_for_user(workflow_id, user)
+    return _ChunkExportResponse(db.iter_export_chunks(
+        workflow_id=workflow_id, include_excluded=include_excluded,
+        instances=access.instance_scope_for_user(user),
+    ), format)
 
 
 @router.get("/documents/{workflow_id}/chunks")
