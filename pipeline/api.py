@@ -4127,16 +4127,26 @@ async def health():
 WEBHOOK_MAX_RECORDS = int(os.environ.get("WEBHOOK_MAX_RECORDS", "500"))
 
 
-def require_webhook_key(request: Request) -> None:
-    """Dependency: x-api-key must equal WEBHOOK_API_KEY. Fails closed when unset."""
+def _require_api_key(request: Request, env_name: str) -> None:
+    """x-api-key must equal the env var ``env_name``. Fails closed when unset."""
     import hmac
 
-    expected = (os.environ.get("WEBHOOK_API_KEY") or "").strip()
+    expected = (os.environ.get(env_name) or "").strip()
     if not expected:
-        raise HTTPException(503, "WEBHOOK_API_KEY is not configured")
+        raise HTTPException(503, f"{env_name} is not configured")
     provided = (request.headers.get("x-api-key") or "").strip()
     if not provided or not hmac.compare_digest(provided, expected):
         raise HTTPException(401, "Missing or invalid x-api-key")
+
+
+def require_webhook_key(request: Request) -> None:
+    """Dependency: x-api-key must equal WEBHOOK_API_KEY. Fails closed when unset."""
+    _require_api_key(request, "WEBHOOK_API_KEY")
+
+
+def require_usage_key(request: Request) -> None:
+    """Dependency: x-api-key must equal ADVISORY_USAGE_API_KEY. Fails closed when unset."""
+    _require_api_key(request, "ADVISORY_USAGE_API_KEY")
 
 
 @app.post("/webhook")
@@ -4225,6 +4235,63 @@ async def advisory_promote(body: AdvisoryPromoteBody, user: RequireAdmin):
 async def advisory_status(user: RequireAdmin):
     """Counts of webhook advisory records: total, published, indexed, unindexed, promoted."""
     return db.advisory_status_counts()
+
+
+# =============================================================================
+# ICAR advisory POP usage (pushed by the chat backend, x-api-key protected)
+# =============================================================================
+
+ADVISORY_USAGE_MAX_EVENTS = 500
+
+
+class AdvisoryPassageRef(BaseModel):
+    pop_id: Optional[int | str] = None  # only ICAR advisory passages have one; others are skipped
+    provider_id: str = Field("", max_length=200)
+    chunk_id: str = Field("", max_length=200)
+
+
+class AdvisoryUsageEvent(BaseModel):
+    event_id: str = Field(..., min_length=1, max_length=100)  # one per tool call
+    question_id: str = Field(..., min_length=1, max_length=200)
+    search_no: int = Field(0, ge=0, le=20)  # which KP search of the call `returned` came from
+    returned: List[AdvisoryPassageRef] = Field(default_factory=list, max_length=100)
+    used: List[AdvisoryPassageRef] = Field(default_factory=list, max_length=100)
+
+
+@app.post("/usage/advisory")
+async def advisory_usage_post(events: List[AdvisoryUsageEvent], _: None = Depends(require_usage_key)):
+    """Record which ICAR advisory POP passages KP returned (per search) and which were given to the model."""
+    if len(events) > ADVISORY_USAGE_MAX_EVENTS:
+        raise HTTPException(413, f"Too many events (max {ADVISORY_USAGE_MAX_EVENTS})")
+    from . import advisory_usage
+
+    return {"success": True, "rows": advisory_usage.record_events([e.model_dump() for e in events])}
+
+
+@app.get("/usage/advisory/pops")
+async def advisory_usage_pops(
+    _: None = Depends(require_usage_key),
+    since: Optional[str] = Query(None, description="UTC ISO date/time, inclusive"),
+    until: Optional[str] = Query(None, description="UTC ISO date/time, exclusive"),
+    provider_id: Optional[str] = Query(None),
+    format: str = Query("json", pattern="^(json|csv)$"),
+):
+    """Per provider_id + POP_ID: questions_asked, answered, times_called."""
+    import csv
+    import io
+
+    from fastapi.responses import Response
+    from . import advisory_usage
+
+    rows = advisory_usage.pop_usage(since=since, until=until, provider_id=provider_id)
+    if format == "json":
+        return {"rows": rows}
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=["provider_id", "pop_id", "questions_asked", "answered", "times_called"])
+    writer.writeheader()
+    writer.writerows(rows)
+    return Response(out.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="advisory_pop_usage.csv"'})
 
 
 # =============================================================================

@@ -92,6 +92,14 @@ Each saved record whose `payload_hash` differs from its `indexed_hash` also star
 
 Body is a JSON array of objects (max `WEBHOOK_MAX_RECORDS`); stored in the SQLite `webhook_records` table, upserted on `(source, external_id)` where `external_id` is `contentID` (else `id`, `slug`, payload hash).
 
+### ICAR advisory POP usage (`/usage/advisory`)
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `ADVISORY_USAGE_API_KEY` | *(empty — required)* | Secret for both usage endpoints, sent in `x-api-key`. Keep it different from `WEBHOOK_API_KEY`. Unset/empty → 503 (fails closed). Generate with `openssl rand -hex 16`. |
+
+The chat backend (bharat-oan-api, with `DOCS_PIPELINE_URL` and the same `ADVISORY_USAGE_API_KEY`) posts to `POST /usage/advisory`: per Knowledge Provider search, the ICAR advisory passages returned (`search_no`, `returned`), and per answer the passages given to the model (`used`), each as `{pop_id, provider_id, chunk_id}`. Passages without a `pop_id` (non-ICAR) are skipped; retried posts are ignored. `GET /usage/advisory/pops?since=&until=&provider_id=&format=json|csv` returns one row per `provider_id` + `pop_id`: `questions_asked` (distinct questions where KP returned the POP), `answered` (distinct questions where it was given to the model) and `times_called` (KP searches that returned it).
+
 ### Auth / Keycloak (backend JWT validation)
 
 | Variable | Default | Purpose |

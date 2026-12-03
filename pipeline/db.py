@@ -393,6 +393,25 @@ def init_db():
             # Advisory indexing state: the payload_hash last written to Qdrant (dev / PROD).
             _add_column_if_missing(conn, "webhook_records", "indexed_hash", "TEXT")
             _add_column_if_missing(conn, "webhook_records", "promoted_hash", "TEXT")
+            # ICAR advisory POP usage posted by the chat backend (see advisory_usage.py).
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS advisory_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_id TEXT NOT NULL,
+                    question_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,  -- returned | used
+                    search_no INTEGER NOT NULL,
+                    pop_id TEXT NOT NULL,
+                    provider_id TEXT NOT NULL DEFAULT '',
+                    chunk_id TEXT NOT NULL DEFAULT '',
+                    received_at TEXT NOT NULL,
+                    UNIQUE (event_id, kind, search_no, pop_id, chunk_id)
+                )
+            """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_advisory_usage_received_at "
+                "ON advisory_usage (received_at)"
+            )
             conn.commit()
 
 
