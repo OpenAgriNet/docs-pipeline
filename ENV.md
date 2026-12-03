@@ -92,6 +92,8 @@ Each saved record whose `payload_hash` differs from its `indexed_hash` also star
 
 Body is a JSON array of objects (max `WEBHOOK_MAX_RECORDS`); stored in the SQLite `webhook_records` table, upserted on `(source, external_id)` where `external_id` is `contentID` (else `id`, `slug`, payload hash).
 
+**Advisory retrieval telemetry** (same `x-api-key`): the advisory search service posts what it returned for each question to `POST /advisory/retrievals` with `{"question_id": "...", "question": "...", "hits": [{"doc_id", "chunk_id", "pop_id", "score"}]}` (fields straight from the Qdrant payload; `question_id` optional, max 50 hits). Only hits with a `pop_id` (webhook/ICAR advisories) are stored, with `provider_id` = the record's `instituteName`. Admins read `GET /advisory/pop-stats` (per POP_ID + provider: questions, times called, chunks answered; `?provider_id=` filter) and `GET /advisory/pop-stats/{pop_id}/questions`; the dashboard shows the top 20.
+
 ### Auth / Keycloak (backend JWT validation)
 
 | Variable | Default | Purpose |

@@ -12,6 +12,7 @@ import logging
 import math
 import re
 import time
+import uuid
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -4225,6 +4226,54 @@ async def advisory_promote(body: AdvisoryPromoteBody, user: RequireAdmin):
 async def advisory_status(user: RequireAdmin):
     """Counts of webhook advisory records: total, published, indexed, unindexed, promoted."""
     return db.advisory_status_counts()
+
+
+class AdvisoryRetrievalHit(BaseModel):
+    doc_id: str = Field(..., max_length=128, description="Qdrant payload doc_id (webhook_records.id)")
+    chunk_id: str = Field(..., max_length=128)
+    pop_id: Optional[str | int] = Field(None, description="Qdrant payload pop_id; hits without one are ignored")
+    score: Optional[float] = None
+
+
+class AdvisoryRetrievalEvent(BaseModel):
+    question_id: Optional[str] = Field(None, max_length=128, description="Caller's id for the question; generated when absent")
+    question: str = Field(..., max_length=4000)
+    hits: List[AdvisoryRetrievalHit] = Field(..., max_length=50)
+
+
+@app.post("/advisory/retrievals")
+async def record_advisory_retrievals(
+    body: AdvisoryRetrievalEvent, _: None = Depends(require_webhook_key)
+):
+    """Retrieval telemetry from the advisory search service: the chunks returned for one question."""
+    stored = db.record_advisory_retrievals(
+        body.question_id or str(uuid.uuid4()),
+        body.question,
+        [hit.model_dump() for hit in body.hits],
+    )
+    return {"success": True, "stored": stored}
+
+
+@app.get("/advisory/pop-stats")
+async def advisory_pop_stats(
+    user: RequireAdmin,
+    provider_id: Optional[str] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """Per POP_ID and provider: questions asked, times returned, chunks answered, last retrieval."""
+    return db.advisory_pop_stats(provider_id=provider_id, limit=limit, offset=offset)
+
+
+@app.get("/advisory/pop-stats/{pop_id}/questions")
+async def advisory_pop_questions(
+    pop_id: str,
+    user: RequireAdmin,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """The questions that returned one POP_ID, newest first, with the chunk that answered each."""
+    return {"items": db.list_advisory_pop_questions(pop_id, limit=limit, offset=offset)}
 
 
 # =============================================================================

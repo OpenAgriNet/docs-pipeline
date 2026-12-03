@@ -393,6 +393,23 @@ def init_db():
             # Advisory indexing state: the payload_hash last written to Qdrant (dev / PROD).
             _add_column_if_missing(conn, "webhook_records", "indexed_hash", "TEXT")
             _add_column_if_missing(conn, "webhook_records", "promoted_hash", "TEXT")
+            # One row per advisory chunk the bot returned for a question (retrieval telemetry).
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS advisory_retrievals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    question_id TEXT NOT NULL,
+                    question TEXT,
+                    doc_id TEXT NOT NULL,  -- webhook_records.id
+                    chunk_id TEXT NOT NULL,
+                    pop_id TEXT NOT NULL,
+                    provider_id TEXT,  -- webhook payload instituteName, captured at retrieval time
+                    score REAL,
+                    created_at TEXT NOT NULL
+                )
+            """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_advisory_retrievals_pop ON advisory_retrievals (pop_id)"
+            )
             conn.commit()
 
 
@@ -550,6 +567,87 @@ def advisory_status_counts(source: str = "webhook") -> dict:
         "unindexed": total - indexed,
         "promoted": int(row["promoted"]),
     }
+
+
+def record_advisory_retrievals(question_id: str, question: str, hits: list[dict]) -> int:
+    """Store the POP-bearing hits returned for one question; returns how many were stored.
+
+    provider_id is the webhook payload's ``instituteName`` for the hit's doc_id, read now so
+    the stats keep it even after the record is deleted. Hits without a pop_id are skipped.
+    """
+    hits = [h for h in hits if h.get("pop_id") not in (None, "")]
+    if not hits:
+        return 0
+    now = datetime.utcnow().isoformat()
+    doc_ids = sorted({str(h["doc_id"]) for h in hits})
+    with _db_lock:
+        with get_connection() as conn:
+            providers = {
+                r["id"]: r["provider_id"]
+                for r in conn.execute(
+                    "SELECT id, json_extract(payload, '$.instituteName') AS provider_id "
+                    "FROM webhook_records WHERE id IN (%s)" % ",".join("?" * len(doc_ids)),
+                    doc_ids,
+                )
+            }
+            conn.executemany(
+                """
+                INSERT INTO advisory_retrievals
+                    (question_id, question, doc_id, chunk_id, pop_id, provider_id, score, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        question_id, question, str(h["doc_id"]), str(h["chunk_id"]), str(h["pop_id"]),
+                        providers.get(str(h["doc_id"])), h.get("score"), now,
+                    )
+                    for h in hits
+                ],
+            )
+            conn.commit()
+    return len(hits)
+
+
+def advisory_pop_stats(provider_id: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
+    """Per POP_ID: distinct questions, times returned, distinct chunks returned, last retrieval."""
+    where, params = "", []
+    if provider_id:
+        where, params = "WHERE r.provider_id = ?", [provider_id]
+    with get_connection() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM (SELECT 1 FROM advisory_retrievals r {where} GROUP BY r.pop_id, r.provider_id)",
+            params,
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"""
+            SELECT r.pop_id, r.provider_id, MAX(w.title) AS title,
+                   COUNT(DISTINCT r.question_id) AS questions,
+                   COUNT(*) AS times_called,
+                   COUNT(DISTINCT r.chunk_id) AS chunks_answered,
+                   MAX(r.created_at) AS last_called_at
+            FROM advisory_retrievals r LEFT JOIN webhook_records w ON w.id = r.doc_id
+            {where}
+            GROUP BY r.pop_id, r.provider_id
+            ORDER BY times_called DESC, r.pop_id
+            LIMIT ? OFFSET ?
+            """,
+            params + [limit, offset],
+        ).fetchall()
+    return {"items": [dict(r) for r in rows], "total": int(total), "limit": limit, "offset": offset}
+
+
+def list_advisory_pop_questions(pop_id: str, limit: int = 100, offset: int = 0) -> list[dict]:
+    """The questions that returned one POP_ID, newest first, with the chunk that answered each."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT question_id, question, chunk_id, doc_id, provider_id, score, created_at
+            FROM advisory_retrievals WHERE pop_id = ?
+            ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
+            """,
+            (str(pop_id), limit, offset),
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def store_email_otp(
