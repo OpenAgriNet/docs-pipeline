@@ -300,3 +300,29 @@ Publication uses the selected vector-store adapter, including Qdrant batch-ID
 readback of every written chunk. This branch builds on Qdrant PR #169; no live
 routing is changed. Slice 5 adds the upload UI and PDF navigation handling.
 Production approval/promotion is separate.
+
+## Prepared import UI (slice 5)
+
+`/ingest` offers separate **Source document** and **Prepared chunks** modes.
+Prepared imports ask for a tenant, new document ID, display filename, JSON/CSV
+chunks and optional source PDF. The filename does not create a PDF. Files are
+bounded to the same 25 MiB/100 MiB chunk/PDF limits as the API; complete schema,
+row, taxonomy and page validation remains server-side.
+
+A successful submission opens the document's Chunks tab. Validation errors retain
+row/field information. A saved-upload or duplicate receipt links to the existing
+document instead of uploading again. An unconfirmed network response directs the
+operator to check Documents before submitting again.
+
+Prepared documents open on Chunks and hide the skipped source-processing stages.
+Document Ops reads the import-status endpoint and distinguishes saved, queued,
+indexing, unconfirmed-start, failed/cleanup-required and verified states. Only a
+verified, query-enabled receipt confirms DEV publication. Retry uses the saved
+chunks and pinned destination; job history stays in the existing Debug tab.
+Polling is sequential and aborts/ignores stale reads after navigation or retry.
+
+Document detail exposes `has_source_pdf` using the same source-resolution logic
+as the PDF endpoint. Without a source, chunks/downloads work and page jumps are
+disabled. With a source, navigation uses the PDF page count even though prepared
+imports have no OCR page records. No deployment or production promotion is part
+of this UI feature.

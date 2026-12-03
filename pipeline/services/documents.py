@@ -330,6 +330,7 @@ def build_document_detail(doc: dict) -> DocumentDetail:
     current_job = db.get_latest_document_job(workflow_id)
     return DocumentDetail(
         **document_summary_from_row(doc, current_job).model_dump(),
+        has_source_pdf=preview_pdf_source(doc) is not None,
         filepath=doc["filepath"],
         translated_count=sum(
             1 for page in db.get_pages(workflow_id) if page.get("translated_markdown")
