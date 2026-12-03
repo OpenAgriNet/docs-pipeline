@@ -416,7 +416,10 @@ export async function fetchJson(path, options = {}) {
     }
   }
   if (!response.ok) {
-    throw new Error(formatHttpError(response.status, data?.detail))
+    const error = new Error(formatHttpError(response.status, data?.detail))
+    error.status = response.status
+    error.detail = data?.detail
+    throw error
   }
   return data
 }

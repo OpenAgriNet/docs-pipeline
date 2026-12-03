@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
@@ -47,6 +47,7 @@ import {
   AlertDialogTitle,
 } from '../components/ui/alert-dialog'
 import { Checkbox } from '../components/ui/checkbox'
+import PreparedImportStatus from '../components/PreparedImportStatus'
 import SourcePdfPreview from '../components/SourcePdfPreview'
 import { StageBadge } from '../components/StageBadge'
 import { Badge } from '../components/ui/badge'
@@ -228,18 +229,22 @@ export default function DocumentOpsView() {
   const [forceOcrDiscardEdits, setForceOcrDiscardEdits] = useState(false)
   const [chunkPendingDelete, setChunkPendingDelete] = useState(null)
   const [lifecycleBusy, setLifecycleBusy] = useState(false)
+  const currentWorkflow = useRef(workflowId)
+  currentWorkflow.current = workflowId
 
   useEffect(() => {
     const tab = searchParams.get('tab')
     const chunk = searchParams.get('chunk')
-    if (tab) setActiveTab(tab)
+    if (doc?.workflow_id === workflowId && doc.source_type === 'prepared_chunks') {
+      setActiveTab(['chunks', 'index', 'debug', 'audit'].includes(tab) ? tab : 'chunks')
+    } else if (tab) setActiveTab(tab)
     if (chunk) {
       const parsed = Number(chunk)
       setHighlightedChunk(Number.isFinite(parsed) ? parsed : null)
     } else {
       setHighlightedChunk(null)
     }
-  }, [workflowId, searchParams])
+  }, [workflowId, searchParams, doc?.workflow_id, doc?.source_type])
 
   useEffect(() => {
     if (loading || activeTab !== 'chunks' || highlightedChunk == null) return
@@ -288,6 +293,7 @@ export default function DocumentOpsView() {
   async function load() {
     try {
       const docData = await fetchJson(`/documents/${workflowId}`)
+      if (currentWorkflow.current !== workflowId) return
       setDoc(docData)
 
       const results = await Promise.allSettled([
@@ -300,6 +306,7 @@ export default function DocumentOpsView() {
         fetchJson(`/documents/${workflowId}/audit?limit=100`),
       ])
 
+      if (currentWorkflow.current !== workflowId) return
       const nextErrors = {}
       const assignResult = (result, setter, key, fallback, normalize) => {
         if (result.status === 'fulfilled') {
@@ -330,11 +337,12 @@ export default function DocumentOpsView() {
       // Recovered from a transient load failure — drop only load-owned banners.
       setStatus(prev => (prev?.source === 'load' ? null : prev))
     } catch (error) {
+      if (currentWorkflow.current !== workflowId) return
       setDoc(null)
       setPanelErrors({})
       setStatus({ text: error.message, tone: 'error', source: 'load' })
     } finally {
-      setLoading(false)
+      if (currentWorkflow.current === workflowId) setLoading(false)
     }
   }
 
@@ -575,10 +583,12 @@ export default function DocumentOpsView() {
     approve_ingestion: 'ready_for_ingestion',
   }
   const visibleActions = (doc?.available_actions || []).filter(
-    action => !['disable_document', 'restore_document', 'set_enablement', 'set_query_enabled', 'set_metadata', 'inspect_runtime', 'reconcile_document'].includes(action)
+    action => !['retry_import', 'disable_document', 'restore_document', 'set_enablement', 'set_query_enabled', 'set_metadata', 'inspect_runtime', 'reconcile_document'].includes(action)
       && canRunAction(action)
       && (!REVIEW_APPROVE_STAGE[action] || doc?.stage === REVIEW_APPROVE_STAGE[action])
   )
+  const hasSourcePdf = doc?.has_source_pdf !== false
+  const sourcePageCount = hasSourcePdf ? Math.max(doc?.page_count || 0, pages.length) : 0
   const sortedPages = useMemo(() => [...pages].sort((a, b) => a.page_number - b.page_number), [pages])
   const reviewedPages = useMemo(() => pages.filter(p => p.is_reviewed).length, [pages])
   const reviewedChunks = useMemo(() => chunks.filter(c => c.is_reviewed).length, [chunks])
@@ -756,7 +766,7 @@ export default function DocumentOpsView() {
                 </>
               )}
               <Badge variant={doc.authoritative ? 'default' : 'secondary'} className="text-[10px]">
-                {doc.authoritative ? 'Authoritative' : 'Legacy'}
+                {doc.source_type === 'prepared_chunks' ? 'Prepared import' : doc.authoritative ? 'Authoritative' : 'Legacy'}
               </Badge>
               {doc.is_disabled && <Badge variant="destructive" className="text-[10px]">Deleted</Badge>}
               {doc.query_enabled === false && !doc.is_disabled && (
@@ -807,7 +817,7 @@ export default function DocumentOpsView() {
         ) : null}
 
         <div className="flex items-center justify-between gap-4 overflow-x-auto">
-          <PipelineStepper currentStage={doc.stage} hasPages={pages.length > 0} hasChunks={chunks.length > 0} />
+          {doc.source_type !== 'prepared_chunks' && <PipelineStepper currentStage={doc.stage} hasPages={pages.length > 0} hasChunks={chunks.length > 0} />}
           <div className="flex items-center gap-1.5 shrink-0">
             {chunks.length > 0 && (
               <Button
@@ -889,28 +899,31 @@ export default function DocumentOpsView() {
             <div className="flex items-center gap-1">
               <Button
                 variant="ghost" size="icon" className="h-6 w-6"
-                disabled={currentPage <= 1}
+                aria-label="Previous source page"
+                disabled={!hasSourcePdf || currentPage <= 1}
                 onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </Button>
               <span className="text-xs text-muted-foreground tabular-nums min-w-[60px] text-center">
-                {currentPage} / {sortedPages.length || 1}
+                {hasSourcePdf ? `${currentPage} / ${sourcePageCount || 1}` : 'No PDF'}
               </span>
               <Button
                 variant="ghost" size="icon" className="h-6 w-6"
-                disabled={currentPage >= sortedPages.length}
-                onClick={() => setCurrentPage(p => Math.min(sortedPages.length, p + 1))}
+                aria-label="Next source page"
+                disabled={!hasSourcePdf || currentPage >= sourcePageCount}
+                onClick={() => setCurrentPage(p => Math.min(sourcePageCount, p + 1))}
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </Button>
             </div>
           </div>
           <div className="flex-1 min-h-0 flex flex-col">
-            <SourcePdfPreview workflowId={workflowId} currentPage={currentPage} />
+            {hasSourcePdf ? <SourcePdfPreview workflowId={workflowId} currentPage={currentPage} /> :
+              <p className="p-4 text-sm text-muted-foreground">No source PDF attached. Chunks are available below; source page navigation is disabled.</p>}
             <div className="px-3 py-2 border-t border-border bg-card/70 flex items-center justify-between">
               <p className="text-[10px] text-muted-foreground/80 truncate">
-                Page {currentPage} of {getDocumentFileLabel(doc)}
+                {hasSourcePdf ? `Page ${currentPage} of ${getDocumentFileLabel(doc)}` : 'No source PDF attached'}
               </p>
               {currentPageRecord && (
                 <Badge variant={currentPageRecord.is_reviewed ? 'success' : 'secondary'} className="text-[10px]">
@@ -923,15 +936,18 @@ export default function DocumentOpsView() {
 
         {/* Right: Tabs */}
         <div className="flex-1 overflow-hidden flex flex-col">
+          {doc.source_type === 'prepared_chunks' && <PreparedImportStatus key={workflowId} doc={doc} onRefresh={load} />}
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col overflow-hidden">
             <div className="shrink-0 border-b border-border px-4 bg-card">
               <TabsList className="h-10 bg-transparent gap-1 -mb-px">
+                {doc.source_type !== 'prepared_chunks' && <>
                 <TabsTrigger value="ocr" className="text-xs data-[state=active]:border-b-2 data-[state=active]:border-primary rounded-none">
                   <Eye className="h-3.5 w-3.5 mr-1.5" />OCR
                 </TabsTrigger>
                 <TabsTrigger value="translation" className="text-xs data-[state=active]:border-b-2 data-[state=active]:border-primary rounded-none">
                   <Layers className="h-3.5 w-3.5 mr-1.5" />Translation
                 </TabsTrigger>
+                </>}
                 <TabsTrigger value="chunks" className="text-xs data-[state=active]:border-b-2 data-[state=active]:border-primary rounded-none">
                   <FileCode className="h-3.5 w-3.5 mr-1.5" />
                   Chunks
@@ -1237,7 +1253,7 @@ export default function DocumentOpsView() {
                               <div className="flex items-center gap-3 flex-wrap">
                                 <span className="text-xs font-medium">Chunk {chunk.chunk_number}</span>
                                 <span className="text-xs text-muted-foreground">
-                                  Pages {chunk.page_start}–{chunk.page_end}
+                                  {chunk.page_start && chunk.page_end ? `Pages ${chunk.page_start}–${chunk.page_end}` : 'No page reference'}
                                 </span>
                                 {chunk.is_reviewed && <Badge variant="success" className="text-[10px]">Reviewed</Badge>}
                                 {diverged && <Badge variant="warning" className="text-[10px]">Edited</Badge>}
@@ -1254,6 +1270,8 @@ export default function DocumentOpsView() {
                                   Include
                                 </label>
                                 <Button variant="ghost" size="sm" className="h-6 text-[10px]"
+                                  disabled={!hasSourcePdf || !Number.isInteger(chunk.page_start) || chunk.page_start < 1 || chunk.page_start > sourcePageCount}
+                                  title={hasSourcePdf ? 'Open the source page' : 'No source PDF attached'}
                                   onClick={() => setCurrentPage(chunk.page_start)}
                                 >
                                   Jump to source

@@ -487,3 +487,18 @@ def test_verified_import_runtime_outage_returns_503_without_changing_receipt(imp
     assert import_state.publication(wf) == previous
     assert imports.db.get_document(wf)["query_enabled"]
     assert imports.db.get_latest_document_job(wf)["status"] == "completed"
+
+
+def test_document_detail_reports_pdf_availability_from_live_artifacts(imports):
+    first = upload(imports).json()["workflow_id"]
+    assert imports.api.get(f"/documents/{first}").json()["has_source_pdf"] is False
+    response = imports.api.post('/documents/import-chunks', data={
+        'instance': 'a', 'document_id': 'with-pdf', 'filename': 'Notes.pdf',
+    }, files={'chunks': ('chunks.json', json.dumps([{'chunk_number': 3, 'text': 'PDF content', 'page_start': 1, 'page_end': 2}]), 'application/json'),
+              'source_pdf': ('source.pdf', pdf(pages=2), 'application/pdf')})
+    assert response.status_code == 202, response.text
+    second = response.json()['workflow_id']
+    assert imports.api.get(f"/documents/{second}").json()["has_source_pdf"] is True
+    with imports.db.get_connection() as conn, conn:
+        conn.execute("UPDATE document_artifacts SET purged_at = 'now' WHERE workflow_id = ? AND artifact_type = 'normalized_pdf'", (second,))
+    assert imports.api.get(f"/documents/{second}").json()["has_source_pdf"] is False

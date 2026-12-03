@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import PreparedChunkUpload from '../components/PreparedChunkUpload'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
 import { Switch } from '../components/ui/switch'
@@ -12,6 +14,18 @@ const MAX_SIZE_MB = 100
 const SUPPORTED_LABEL = 'PDF, Word, PowerPoint, Excel, CSV, TIFF, PNG, JPG, WEBP'
 
 export default function NewDocumentView() {
+  const [busy, setBusy] = useState(false)
+  return <Tabs defaultValue="source">
+    <TabsList className="mx-6 mt-6">
+      <TabsTrigger value="source" disabled={busy}>Source document</TabsTrigger>
+      <TabsTrigger value="prepared" disabled={busy}>Prepared chunks</TabsTrigger>
+    </TabsList>
+    <TabsContent value="source"><SourceDocumentUpload /></TabsContent>
+    <TabsContent value="prepared"><PreparedChunkUpload onBusyChange={setBusy} /></TabsContent>
+  </Tabs>
+}
+
+function SourceDocumentUpload() {
   const navigate = useNavigate()
   const { hasPermission } = useAuth()
   const canUpload = hasPermission('upload')

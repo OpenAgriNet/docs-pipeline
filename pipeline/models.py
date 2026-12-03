@@ -266,6 +266,7 @@ class DocumentIndexStatus(BaseModel):
 
 
 class DocumentDetail(DocumentSummary):
+    has_source_pdf: bool = False
     filepath: str
     translated_count: int = 0
     created_at: Optional[str] = None
