@@ -29,6 +29,7 @@ import {
 import { useAuth } from '../auth/AuthProvider'
 import PipelineStepper from '../components/PipelineStepper'
 import ChunkTagEditor from '../components/ChunkTagEditor'
+import ChunkDownloadButton from '../components/ChunkDownloadButton'
 import ChunkOriginalLiveDiff, {
   getChunkLiveText,
   getChunkOriginalText,
@@ -1181,11 +1182,19 @@ export default function DocumentOpsView() {
                     </div>
                   )}
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     <span className="text-sm font-medium text-foreground">{chunks.length} chunks</span>
                     <span className="text-xs text-muted-foreground">
                       {reviewedChunks} reviewed · {chunks.filter(c => c.reindex_dirty).length} dirty
                     </span>
+                    <div className="ml-auto">
+                      <ChunkDownloadButton
+                        path={`/documents/${encodeURIComponent(workflowId)}/chunks/export?include_excluded=true`}
+                        label="Download saved chunks"
+                        disabled={chunks.length === 0}
+                      />
+                      <p className="mt-1 text-xs text-muted-foreground">Includes excluded chunks; saved text only.</p>
+                    </div>
                   </div>
 
                   {chunks.filter(c => c.reindex_dirty).length > 0 && (
