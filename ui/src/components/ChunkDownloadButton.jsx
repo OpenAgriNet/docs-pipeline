@@ -8,6 +8,7 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu'
 import { downloadFile } from '../lib/pipelineUi'
+import CsvTransferHelp from './CsvTransferHelp'
 
 export default function ChunkDownloadButton({ path, label = 'Download chunks', disabled = false }) {
   const [downloading, setDownloading] = useState(false)
@@ -41,10 +42,12 @@ export default function ChunkDownloadButton({ path, label = 'Download chunks', d
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <p className="max-w-60 px-2 py-1.5 text-xs text-muted-foreground">JSON is recommended for exact transfer. Spreadsheet apps may change CSV values.</p>
           <DropdownMenuItem disabled={disabled || downloading} onSelect={() => download('json')}>JSON</DropdownMenuItem>
           <DropdownMenuItem disabled={disabled || downloading} onSelect={() => download('csv')}>CSV</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <CsvTransferHelp />
       {error?.path === path && <p role="alert" className="text-xs text-destructive max-w-full break-words sm:max-w-sm">{error.message}</p>}
     </div>
   )
