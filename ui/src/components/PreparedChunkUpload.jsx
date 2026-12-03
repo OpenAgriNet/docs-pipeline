@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthProvider'
 import { Button } from './ui/button'
 import { fetchJson } from '../lib/pipelineUi'
+import CsvTransferHelp from './CsvTransferHelp'
 
 const INPUT_CLASS = 'w-full rounded-md border border-border bg-background px-3 py-2 text-sm'
 const CHUNK_LIMIT = 25 * 1024 * 1024
@@ -103,6 +104,8 @@ export default function PreparedChunkUpload({ onBusyChange }) {
         <label className="block text-sm space-y-1"><span>New document ID</span><input required maxLength={255} value={documentId} onChange={e => setDocumentId(e.target.value)} className={INPUT_CLASS} /></label>
         <label className="block text-sm space-y-1"><span>Document filename</span><input required maxLength={255} value={filename} onChange={e => setFilename(e.target.value)} className={INPUT_CLASS} /></label>
         <label className="block text-sm space-y-1"><span>Prepared chunks — JSON or CSV (max 25 MB)</span><input type="file" accept=".json,.csv" required onChange={chooseFile} className={INPUT_CLASS} /></label>
+        <p className="text-xs text-muted-foreground">JSON is recommended for exact transfer. Spreadsheet apps may change CSV values.</p>
+        <CsvTransferHelp />
         <label className="block text-sm space-y-1"><span>Optional source PDF (max 100 MB)</span><input ref={pdfInput} type="file" accept=".pdf" onChange={e => chooseFile(e, true)} className={INPUT_CLASS} /></label>
         {pdf && <Button type="button" variant="outline" onClick={() => { setPdf(null); pdfInput.current.value = '' }}>Remove source PDF</Button>}
         <p className="text-xs text-muted-foreground">JSON needs chunk_number and text for each chunk; CSV needs those columns. With a PDF, every chunk also needs valid page_start and page_end values. The server validates the complete file before saving.</p>

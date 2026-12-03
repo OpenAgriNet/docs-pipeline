@@ -92,6 +92,50 @@ limitations](https://owasp.org/www-community/attacks/CSV_Injection). Prefer JSON
 when text and provenance must remain exact. CSV quoting does not force a
 spreadsheet to preserve a cell's type or length.
 
+#### Editing in a spreadsheet
+
+Use **JSON for exact transfer**, including long chunk text. The download menu and
+prepared-chunk upload form show this recommendation and expandable CSV guidance.
+CSV remains available for deliberate spreadsheet edits; the app does not truncate
+values or change the transfer format to fit a spreadsheet.
+
+1. Keep an untouched export. Import CSV with UTF-8 and a comma separator, rather
+   than relying on automatic opening. Set text/provenance columns to **Text** so
+   IDs, dates and numeric-looking text are not converted. In Google Sheets, use
+   **File → Import**, choose **Comma** and turn off **Convert text to numbers,
+   dates, and formulas**. Merely opening an uploaded CSV through automatic Drive
+   conversion does not apply this setting. In Calc, enable
+   **Format quoted field as text**. In Excel, use **Data → From Text/CSV**, then
+   **Transform Data** to set text columns to Text before loading; remove or adjust
+   automatic type-conversion steps. [Microsoft explains text import and automatic
+   conversion](https://support.microsoft.com/en-us/excel/keeping-leading-zeros-and-large-numbers).
+2. Edit `text` and `domain_tags`, not historical `original_text` or `edited_text`.
+   For pipeline exports, retain every header, `csv_encoding=backslash-v1`, JSON
+   syntax in structured cells and existing leading backslashes. Booleans must
+   remain `true`/`false`, not spreadsheet-specific values. A blank cell is null;
+   a lone backslash encodes an empty string. Plain CSV files do not use these
+   backslash markers.
+3. Save as **UTF-8 CSV with commas**, reopen with the same text settings and check
+   edited values before importing. Do not upload XLSX renamed to CSV. Preserve
+   chunk numbers, or deliberately supply distinct numbers within the import
+   limits. Mixed-document exports must be split before importing.
+
+[Excel allows 32,767 characters per cell](https://support.microsoft.com/en-us/excel/excel-specifications-and-limits).
+[Google documents a 50,000-character conversion limit](https://support.google.com/drive/answer/37603);
+our CSV test also found oversized cells removed in Sheets. The tested Calc
+versions allow 65,535. Those are cell limits, not this API's chunk
+size limit (256 KiB of UTF-8 text). Text import does not remove cell-length limits
+or guarantee exact line endings. Use JSON when **any** field exceeds the intended
+spreadsheet's limit or exact preservation matters.
+
+Import validation checks structure, types, sizes, numbering and permissions.
+It cannot recover text a spreadsheet already removed, identify every converted
+number or determine whether an edit was intentional. A successful import means
+the supplied values were accepted and verified in the index; it does not prove
+that a spreadsheet preserved the original export. Excel's documented limits are
+guidance, not a native Excel compatibility claim: native Excel save/reopen testing
+is still pending.
+
 A native LibreOffice Calc 25.2.3.2 audit on 2026-11-30 loaded the real export API's
 CSV, edited a text cell, saved CSV, reopened and saved again. All 27 rows remained
 readable by the transfer decoder. Gujarati/Unicode, quotes, LF multiline text,
@@ -114,6 +158,20 @@ prepared imports reject NUL in active chunk text on every supported runtime.
 The audit used synthetic data and disposable containers. It did not publish
 chunks, modify live services or reimport into SQL/Qdrant. One-time app-automation
 scripts and fixture files are not part of the PR.
+
+A separate 2026-12-04 end-to-end audit used native Calc 26.8.3.1 and Google Sheets,
+plus an authenticated browser, real API, temporary SQLite, MinIO, Temporal and
+Qdrant. Direct JSON/CSV preserved all 23 test rows, including 195,000-character
+text. Both spreadsheet engines retained a native Gujarati/multiline edit after
+reopening. Calc reproduced the limits above. Sheets' automatic import changed a
+leading-zero ID, a date-like string and boolean casing. Disabling conversion
+preserved those values, escaped text, tags, flags and null/empty markers, but
+still normalized CRLF to LF and blanked the three oversized fields (65,535,
+65,536 and 195,000 characters). The damaged full CSV was rejected before saving;
+a deliberate 20-row sample within Sheets' limits imported and was verified in
+SQL/Qdrant. A separate native Sheets API boundary check accepted 50,000 characters
+and rejected 50,001. This verifies the supplied edited values, not lossless spreadsheet
+preservation of the original export. Native Excel remains unverified.
 
 First import scope is **one new document per file**. A mixed-document export is
 useful for QA, but must be split by source document before import because chunk
